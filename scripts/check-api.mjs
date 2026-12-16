@@ -14,6 +14,8 @@
 //     (with neither, the password is asked for on the terminal)
 //     [--peer-email c@d]   another member, for the private-call checks
 //     [--skip-writes]      only the read-only checks
+//     [--require-wss]      a ws:// LiveKit URL FAILS instead of being noted —
+//                          the production check passes this
 //
 // There is deliberately no `--password` flag. A password on the command line is
 // in the shell history and in the process list, where anybody on the machine
@@ -39,6 +41,9 @@ const base = String(args.get('base') ?? '').replace(/\/*$/, '/');
 const email = args.get('email');
 const peerEmail = args.get('peer-email');
 const skipWrites = Boolean(args.get('skip-writes'));
+// Élesben a ws:// nem megjegyzés, hanem hiba: a titkosítatlan jelzésen a
+// szoba-tokenek utaznának. Fejlesztői gépen viszont a ws:// a normál eset.
+const requireWss = Boolean(args.get('require-wss'));
 
 if (!base || !email) {
   console.error('Használat: node scripts/check-api.mjs --base <url> --email <e-mail>');
@@ -170,7 +175,7 @@ const refreshed = await call('v1/auth/refresh', {
   body: { refreshToken: session.refreshToken },
 });
 check('POST /v1/auth/refresh → 200', refreshed.status === 200, `kapott: ${refreshed.status}`);
-const token = refreshed.json?.accessToken ?? session.accessToken;
+let token = refreshed.json?.accessToken ?? session.accessToken;
 
 const reused = await call('v1/auth/refresh', {
   method: 'POST',
@@ -180,6 +185,21 @@ if (reused.status === 200) {
   note('a refresh token újra felhasználható — a kliens egyszer-használatra készült, ez nem hiba, de érdemes tudni');
 } else {
   check('elhasznált refresh token → 401', reused.status === 401, `kapott: ${reused.status}`);
+}
+
+// Az újrahasználat-észlelés (szándékosan) a fiók MINDEN munkamenetét
+// megszünteti — a fenti access token is halott. A korábbi változat tovább
+// használta, és minden további ellenőrzés 401-gyel bukott (mérve, 2026-12-17,
+// helyi demó szerveren). Ezért új bejelentkezés; és ezért kell az ellenőrzéshez
+// KÜLÖN fiók: a valódi felhasználó telefonja itt kijelentkezne.
+if (reused.status === 401) {
+  note('az újrahasználat-ellenőrzés a fiók összes munkamenetét megszüntette — ellenőrzéshez külön fiókot használj');
+  const relogin = await call('v1/auth/login', {
+    method: 'POST',
+    body: { email, password, deviceName: 'API ellenőrzés' },
+  });
+  check('újra-bejelentkezés az újrahasználat után → 200', relogin.status === 200, `kapott: ${relogin.status}`);
+  token = relogin.json?.accessToken ?? token;
 }
 
 // ---- Productions and channels ----------------------------------------------
@@ -246,7 +266,11 @@ check('POST .../rt-tokens → 200', tokens.status === 200, `kapott: ${tokens.sta
 const realtime = tokens.json ?? {};
 check('url wss:// vagy ws://', typeof realtime.url === 'string' && /^wss?:\/\//.test(realtime.url),
   `kapott: ${realtime.url}`);
-if (typeof realtime.url === 'string' && realtime.url.startsWith('ws://')) {
+if (requireWss) {
+  check('url wss:// (--require-wss: éles ellenőrzés)',
+    typeof realtime.url === 'string' && realtime.url.startsWith('wss://'),
+    `kapott: ${realtime.url}`);
+} else if (typeof realtime.url === 'string' && realtime.url.startsWith('ws://')) {
   note('a LiveKit URL nem titkosított (ws://) — éles használatra wss:// kell');
 }
 const grants = Array.isArray(realtime.grants) ? realtime.grants : [];
