@@ -132,6 +132,17 @@ for key in JWT_SECRET LIVEKIT_API_SECRET; do
   [ "$len" -ge 32 ] || die "$key rövidebb 32 karakternél a .env-ben ($len)"
 done
 
+# A médiajelzés címe élesben KIZÁRÓLAG wss://. A fenti sed csak a már wss://-sel
+# kezdődő sort írja át, tehát egy kézzel ws://-re szerkesztett .env érintetlenül
+# maradna — és a szerver indulás helyett `restart: always` mellett körbe-körbe
+# hasalna el. Itt állunk meg, megnevezett okkal, MIELŐTT bármi elindulna.
+LK_URL=$(grep -E '^LIVEKIT_URL=' "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '\r' || true)
+case "$LK_URL" in
+  wss://*) echo "LIVEKIT_URL: $LK_URL (titkosított)" ;;
+  "") die "a .env-ből hiányzik a LIVEKIT_URL (élesben wss://<livekit-domain> kell)" ;;
+  *) die "a .env LIVEKIT_URL értéke nem wss:// ('$LK_URL') — élesben titkosítatlan jelzésen a szoba-tokenek utaznának. Javítsd: LIVEKIT_URL=wss://$LK_DOMAIN" ;;
+esac
+
 # --- 5. Indítás --------------------------------------------------------------
 say "Indítás (docker compose up --build)"
 cd "$DIR/deployment"

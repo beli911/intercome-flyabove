@@ -10,9 +10,13 @@
 #   scripts/verify-production-stack.sh --domain api.intercom.flyabove.hu
 #   scripts/verify-production-stack.sh --base http://127.0.0.1:8080 --no-tls
 #
-#   --livekit wss://...   a médiajelzés címe (alapból a LIVEKIT_URL környezetből)
+#   --livekit wss://...   a médiajelzés címe (alapból a LIVEKIT_URL környezetből).
+#                         Éles ellenőrzésnél (--no-tls nélkül) KÖTELEZŐ, és ha
+#                         nem wss://, az BUKÁS — nem megjegyzés.
 #   --email a@b           ha megadod, a teljes API-szerződést is lefuttatja
 #                         (a jelszót a check-api.mjs kéri be, sosem paraméterben)
+#                         KÜLÖN ellenőrző fiókkal: a refresh-újrahasználat
+#                         próbája a fiók MINDEN munkamenetét megszünteti
 set -u
 
 DOMAIN=""; BASE=""; NO_TLS=0; LIVEKIT="${LIVEKIT_URL:-}"; EMAIL=""
@@ -23,7 +27,7 @@ while [ $# -gt 0 ]; do
     --livekit) LIVEKIT="$2"; shift 2 ;;
     --email) EMAIL="$2"; shift 2 ;;
     --no-tls) NO_TLS=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "Ismeretlen kapcsoló: $1"; exit 2 ;;
   esac
 done
@@ -87,12 +91,28 @@ fi
 
 # 3. Médiajelzés. Nem a hangot méri — azt csak két telefon tudja —, hanem hogy
 #    a cím titkosított-e és egyáltalán elérhető-e.
+#
+#    Élesben a ws:// nem "majd egyszer javítandó": titkosítatlan jelzésen a
+#    szoba-tokenek utaznak, és az iOS ATS-e a nem helyi ws:// címet amúgy is
+#    eldobja. Ezért éles módban a hiányzó és a nem wss:// cím egyaránt BUKÁS.
+#    --no-tls (helyi fejlesztői stack) mellett a ws:// a normál eset, ott csak
+#    kimondjuk, hogy ez nem éles mérés.
 if [ -z "$LIVEKIT" ]; then
-  skip "LIVEKIT_URL nincs megadva, a médiajelzés nincs mérve"
+  if [ "$NO_TLS" = "1" ]; then
+    skip "LIVEKIT_URL nincs megadva, a médiajelzés nincs mérve"
+  else
+    bad "LIVEKIT_URL nincs megadva — éles ellenőrzésnél kötelező (--livekit wss://…)"
+  fi
 else
   case "$LIVEKIT" in
     wss://*) ok "a LIVEKIT_URL titkosított (wss://)" ;;
-    *) bad "a LIVEKIT_URL nem wss:// — a szerver élesben el sem indulna vele" ;;
+    ws://*)
+      if [ "$NO_TLS" = "1" ]; then
+        skip "a LIVEKIT_URL ws:// (--no-tls, helyi stack) — ÉLESBEN EZ BUKÁS LENNE"
+      else
+        bad "a LIVEKIT_URL ws:// — élesben titkosítatlan jelzés; a szerver el sem indul vele (NODE_ENV=production)"
+      fi ;;
+    *) bad "a LIVEKIT_URL se nem wss://, se nem ws:// ($LIVEKIT)" ;;
   esac
   LKHOST=$(echo "$LIVEKIT" | sed -e 's|^wss\{0,1\}://||' -e 's|[:/].*$||')
   LKPORT=$(echo "$LIVEKIT" | sed -n 's|.*://[^:/]*:\([0-9]*\).*|\1|p'); LKPORT=${LKPORT:-443}
@@ -120,7 +140,10 @@ fi
 if [ -z "$EMAIL" ]; then
   skip "API-szerződés nincs mérve (adj meg --email címet hozzá)"
 else
-  if node scripts/check-api.mjs --base "$BASE" --email "$EMAIL" --skip-writes; then
+  # Éles módban a szerver által TÉNYLEGESEN kiadott LiveKit URL-t is
+  # wss://-re kényszerítjük: a --livekit csak azt méri, amit mi gondolunk róla.
+  REQUIRE_WSS=""; [ "$NO_TLS" = "1" ] || REQUIRE_WSS="--require-wss"
+  if node scripts/check-api.mjs --base "$BASE" --email "$EMAIL" --skip-writes $REQUIRE_WSS; then
     ok "az API megfelel a docs/API.md szerződésnek"
   else
     bad "az API eltér a docs/API.md szerződéstől"
