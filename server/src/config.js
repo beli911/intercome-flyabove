@@ -100,6 +100,14 @@ export const config = Object.freeze({
   trustProxy: process.env.TRUST_PROXY === '1',
   loginAttemptsPerWindow: integerInRange('LOGIN_ATTEMPTS', 10, { min: 1, max: 10_000 }),
   loginWindowSeconds: integerInRange('LOGIN_WINDOW', 900, { min: 10, max: 60 * 60 * 24 }),
+  /// Per Companion/Stream Deck key, per minute. Reads are polls — a page of
+  /// buttons polling once a second each is the expected load, not an attack.
+  gatewayRequestsPerMinute: integerInRange('GATEWAY_REQUESTS_PER_MINUTE', 300,
+    { min: 10, max: 10_000 }),
+  /// State changes per key per minute. A configuration push reaches every room
+  /// of the production, so this is the one that has to stay small.
+  gatewayWritesPerMinute: integerInRange('GATEWAY_WRITES_PER_MINUTE', 30,
+    { min: 1, max: 1_000 }),
 });
 
 export function assertConfigured() {

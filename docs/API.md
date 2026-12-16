@@ -200,6 +200,8 @@ Minden nem 2xx válasz törzse:
 | `invite_used` | 404 | A meghívót már felhasználták |
 | `invalid_peer` | 400 | Magával nem hívhat privát vonalat |
 | `invalid_request` | 400 / 413 | Hibás vagy túl nagy kérés |
+| `invalid_key` | 401 | Hiányzó, érvénytelen vagy visszavont gateway kulcs, vagy a kiállítója már nem admin |
+| `too_many_keys` | 409 | A produkciónak már 20 élő gateway kulcsa van |
 | `rate_limited` | 429 | Túl sok kérés |
 | `overloaded` | 503 | A jelszó-ellenőrző sor megtelt. **Nem hitelesítési hiba:** a jelszó lehet helyes, és a kliens a `Retry-After` fejlécben megadott másodperc után újrapróbálhatja. Ez a válasz szándékosan **nem** számít bele a sikertelen bejelentkezések korlátjába |
 | `internal_error` | 500 | Szerverhiba |
@@ -299,6 +301,165 @@ A kliens ezután újraolvassa a csatornákat, és **először a visszavont Talko
 hallgattatja el** — az operátor épp nyomva tarthatja a gombot, és pontosan ez
 az, amiért ez a push létezik.
 
+## Companion / Stream Deck gateway (M3)
+
+A Bitfocus Companion „Generic HTTP" modulja gombnyomásra HTTP-kérést küld, és
+egy URL-t lekérdezhet a gomb visszajelzéséhez. Bejelentkezni, tokent frissíteni
+nem tud — ezért **produkciónkénti API-kulcsot** kap, nem felhasználói
+munkamenetet. Egy ilyen kulcs egy Companion-exportban, egy megosztott
+konfigurációban ül, vagyis **szivárogni fog**; a lenti szabályok azt döntik el,
+mekkora kárt okoz, amikor ez megtörténik.
+
+| Szabály | Miért |
+| --- | --- |
+| egy kulcs = **egy produkció**, és az URL-ben is meg kell nevezni | A produkció kulcsa B-re `404 production_not_found` — ugyanaz, mint az appban egy nem-tagnak |
+| **scope-ok**: `read`, `call`, `config`; alapból `read` + `call` | egy gomb nem admin. Jogot elvenni csak `config` kulccsal lehet |
+| **hash-elve** tárolva (SHA-256), csak létrehozáskor látszik | egy adatbázis-mentés ne legyen működő vezérlőpult-gyűjtemény |
+| **visszavonható**, és a visszavont kulcs azonnal `401` | |
+| a kiállító **minden kérésnél** újraellenőrizve | ha a kiállító már nem `supervisor`/`admin` a produkcióban (vagy törölték), a kulcsa is `401`. Különben egy eltávolított admin megtarthatná a produkció feletti uralmat egy előre készített kulccsal |
+| **privát hívás csatornája nem létezik** a gateway számára | nem listázható, nem jelezhető, nem jogosítható: az a két emberé |
+| kulcsonkénti **limit** (`ratelimit.js`) | olvasás `GATEWAY_REQUESTS_PER_MINUTE` (alap 300/perc), írás külön `GATEWAY_WRITES_PER_MINUTE` (alap 30/perc) |
+| érvénytelen kulcs címenként 30 / 5 perc, utána `429` | a kulcs 256 bites, ez nem a találgatás ellen van, hanem hogy egy rosszul beállított kliens ne pörgesse ingyen a szervert. **A helyes kulcs sosem kap `429`-et** ettől, és törli az adósságot — mint a jelszónál |
+| a gateway kulcs a felhasználói API-n `401`, a JWT a gateway-en `401` | a két felület ne folyjon össze |
+| a naplózó a `fcg_…` alakú értéket mezőnévtől függetlenül kitakarja | |
+
+**Hitelesítés:** `Authorization: Bearer fcg_…`. Query-paraméterben
+**szándékosan nem** fogadjuk el: az URL proxy- és Companion-naplókba kerül.
+
+### Kulcsok kezelése (felhasználói munkamenettel, `supervisor`/`admin`)
+
+#### `POST /v1/productions/{productionId}/gateway-keys`
+
+```json
+{ "name": "Rendezői Stream Deck XL", "scopes": ["read", "call"] }
+```
+
+A `scopes` elhagyható (alap: `["read", "call"]`). Válasz `201` — a `key` mező
+**csak itt** jelenik meg:
+
+```json
+{
+  "id": "…", "name": "Rendezői Stream Deck XL", "keyPrefix": "fcg_AbC123",
+  "scopes": ["read", "call"], "productionId": "…", "createdBy": "…",
+  "createdAt": "…", "lastUsedAt": null, "revokedAt": null,
+  "key": "fcg_<43 karakter>"
+}
+```
+
+Produkciónként legfeljebb 20 élő kulcs; afölött `409 too_many_keys`.
+
+#### `GET /v1/productions/{productionId}/gateway-keys`
+
+A fenti leírók tömbje, **`key` nélkül**. A `lastUsedAt` legfeljebb percenként
+frissül (egy másodpercenként pollozó gomb különben másodpercenként írna az
+adatbázisba).
+
+#### `DELETE /v1/productions/{productionId}/gateway-keys/{keyId}`
+
+`204`. Más produkció kulcsára `404`.
+
+### Gateway végpontok (a kulccsal)
+
+Bázis: `/v1/gateway/productions/{productionId}/`.
+
+| Végpont | Scope | Mit tesz |
+| --- | --- | --- |
+| `GET state` | `read` | a produkció tömör állapota |
+| `GET channels/{channelId}/state` | `read` | egy csatorna, lapos objektumként (gomb-visszajelzéshez) |
+| `GET crew` | `read` | névsor azonosítókkal — ebből tudja egy `config` gomb, kit nevez meg |
+| `POST channels/{channelId}/call` | `call` | hívójel („call" lámpa) be / meghosszabbítás |
+| `DELETE channels/{channelId}/call` | `call` | hívójel ki |
+| `POST channels/{channelId}/permissions` | `config` | egy ember Talk/Listen joga egy csatornán |
+| `POST configuration/push` | `config` | „mindenki olvassa újra" — konfigurációs push változtatás nélkül |
+
+#### `GET state`
+
+```json
+{
+  "productionId": "…",
+  "productionName": "Bajnokok Ligája — Puskás",
+  "configurationVersion": 14,
+  "liveKnown": true,
+  "channels": [
+    {
+      "id": "…", "name": "Kamera", "colorHex": "31C48D", "role": "line",
+      "call": { "active": true, "since": "…", "expiresAt": "…" },
+      "participants": 3,
+      "talking": true,
+      "talkers": ["Teszt Kamera"]
+    }
+  ],
+  "generatedAt": "…"
+}
+```
+
+`?live=0` kihagyja a LiveKit-lekérdezést (ilyenkor `participants`, `talking`,
+`talkers` mindig `null`, `liveKnown: false`).
+
+#### `GET channels/{channelId}/state`
+
+```json
+{
+  "id": "…", "name": "Kamera", "colorHex": "31C48D",
+  "call": true, "callExpiresAt": "…",
+  "liveKnown": true, "participants": 3, "talking": true, "talkers": "Teszt Kamera"
+}
+```
+
+#### `POST channels/{channelId}/call`
+
+```json
+{ "durationSeconds": 10 }
+```
+
+Elhagyható; 1–300 egész, alap **10 másodperc**. A lámpa ennyi idő után
+**magától kialszik**: a Companion a gomb felengedésekor küldi a `DELETE`-et, és
+egy Wi-Fi-kiesésben elveszett „ki" különben a műsor végéig égve hagyná.
+Ismételt `POST` meghosszabbít, a `since` nem változik. Válasz:
+
+```json
+{ "channelId": "…", "call": true, "since": "…", "expiresAt": "…", "broadcast": "sent" }
+```
+
+A szerver a csatorna szobájába adatüzenetet is küld:
+
+```json
+{ "type": "call", "productionId": "…", "channelId": "…", "active": true, "expiresAt": "…" }
+```
+
+A `broadcast: "sent"` csak annyit jelent, hogy **a LiveKit átvette** — nem azt,
+hogy bárki látta. ⚠️ **A jelenlegi iOS kliens ezt az üzenetet figyelmen kívül
+hagyja** (`LiveKitIntercomTransport.swift`: csak `type == "configuration"`-re
+reagál). A hívójel ma tehát **a gateway állapotában** létezik — egy másik Stream
+Deck gombon, egy tally-kijelzőn —, a telefonon még nem; az iOS-oldali
+megjelenítés külön feladat.
+
+#### `POST channels/{channelId}/permissions`
+
+```json
+{ "userId": "…", "canTalk": false, "canListen": true }
+```
+
+**Ugyanaz a kódút, mint az admin `PATCH`-é**: a csökkentett jogot a futó
+LiveKit szobában is érvényesíti (szükség esetén kiléptetéssel), majd
+konfigurációs pusht küld. Válasz: `{ channelId, userId, canTalk, canListen,
+version }`, és `unenforced: [userId]`, ha a szobán belüli érvényesítést nem
+sikerült megerősíteni. Nem tag felhasználóra `404`. A csatorna többi mezője
+(név, szín, szerep, duckolás) szándékosan **nem** érhető el gombról.
+
+### Amit a szerver tud — és amit nem
+
+| Mező | Honnan | Korlát |
+| --- | --- | --- |
+| `call` | a szerver memóriája | újraindításkor törlődik (egy lámpa alszik ki, nem döntés vész el); egypéldányos, mint a `ratelimit.js` |
+| `participants` | LiveKit `listParticipants` | másodpercenként legfeljebb egyszer kérdezve csatornánként (1 s cache), 1,5 s időkorláttal |
+| `talking` / `talkers` | LiveKit: **publikált, nem némított hangsáv** | Ez **„a Talk be van nyomva"**, nem „valaki éppen hangot ad ki": az iOS kliens Talk-felengedéskor némítja a mikrofonsávot (`setMicrophone(enabled: false)`), nem visszavonja; a hangaktivitást a LiveKit a klienseknek küldi, a szerver API-n nem érhető el |
+| ismeretlen LiveKit | — | ha a LiveKit nem válaszol, a mező **`null`**, és `liveKnown: false` — **nem** `false`/`0`. Egy elérhetetlen médiaszerver miatt „senki nem beszél"-t mutató zöld gomb hazudik |
+| nem létező szoba | LiveKit „does not exist" | ismert üres szoba: `participants: 0`, `talking: false` |
+
+A `talkers` neveket ad, nem azonosítókat; olyan LiveKit-identitás, amely nem
+tagja a produkciónak, `"?"`-ként jelenik meg.
+
 ## Szerződés-ellenőrzés
 
 Egy szerver megfelelését nem érdemes telefonon, egyesével kiderülő hibákból
@@ -336,3 +497,5 @@ LiveKit Cloud. Lásd [server/README.md](../server/README.md).
 Az alábbiak a következő mérföldkövekhez tartoznak, és a szerződés bővítését
 igénylik: meghívó link/QR (M2), csatornánkénti hangerő és admin-küldte
 konfiguráció (M2), program feed és IFB (M3), tally események (M3).
+A gateway `type: "call"` adatüzenetének megjelenítése az iOS kliensben szintén
+még hiányzik (lásd fent).

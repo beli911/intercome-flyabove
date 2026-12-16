@@ -6,6 +6,7 @@ import { burnPasswordWork, PasswordQueueFullError, verifyPassword } from './pass
 import { issueAccessToken, issueRefreshToken, rotateRefreshToken, verifyAccessToken } from './tokens.js';
 import { consume, forget, limiter } from './ratelimit.js';
 import { generateInviteCode } from './invites.js';
+import { mountGateway } from './gateway.js';
 import {
   broadcastConfiguration, deleteRoom, evictParticipant, issueRoomToken, listParticipants,
   removeParticipant, roomName, updateParticipantPermission,
@@ -359,6 +360,32 @@ export function createApp() {
     return { userId, enforced: evicted };
   }
 
+  /// Writes per-user rights on one channel and enforces every reduction inside
+  /// the live room. Shared by the admin PATCH and the Companion gateway, so a
+  /// Stream Deck button cannot take a weaker path than the app does.
+  ///
+  /// Users who are not members of the production are skipped, not refused: a
+  /// right on a production you are not in is meaningless, and inventing a
+  /// membership through it would be a way in.
+  async function changePermissions(productionId, channelId, permissions) {
+    const enforcement = [];
+    for (const [rawUserId, rights] of Object.entries(permissions)) {
+      const userId = normalizeId(rawUserId);
+      if (!db.membership(productionId, userId)) continue;
+      const canTalk = Boolean(rights?.canTalk);
+      const canListen = Boolean(rights?.canListen);
+      const before = db.permissionFor(channelId, userId);
+      db.setPermission({ channelId, userId, canTalk, canListen });
+
+      // Only a reduction has to be enforced inside the room. Granting a
+      // right needs no intervention: the client asks for a new token.
+      if ((before.canTalk && !canTalk) || (before.canListen && !canListen)) {
+        enforcement.push(enforceInRoom({ productionId, channelId, userId, canTalk, canListen }));
+      }
+    }
+    return Promise.all(enforcement);
+  }
+
   async function pushConfiguration(productionId) {
     const version = db.bumpConfigurationVersion();
     const channelIds = db.channelsForProduction(productionId).map((c) => c.id);
@@ -447,27 +474,9 @@ export function createApp() {
 
       // Permission changes are the reason this push exists: a revoked Talk has
       // to reach a phone that is holding the button down.
-      const enforcement = [];
-      if (req.body?.permissions && typeof req.body.permissions === 'object') {
-        for (const [rawUserId, rights] of Object.entries(req.body.permissions)) {
-          const userId = normalizeId(rawUserId);
-          if (!db.membership(req.production.id, userId)) continue;
-          const canTalk = Boolean(rights?.canTalk);
-          const canListen = Boolean(rights?.canListen);
-          const before = db.permissionFor(channelId, userId);
-          db.setPermission({ channelId, userId, canTalk, canListen });
-
-          // Only a reduction has to be enforced inside the room. Granting a
-          // right needs no intervention: the client asks for a new token.
-          if ((before.canTalk && !canTalk) || (before.canListen && !canListen)) {
-            enforcement.push(enforceInRoom({
-              productionId: req.production.id, channelId, userId, canTalk, canListen,
-            }));
-          }
-        }
-      }
-
-      const applied = await Promise.all(enforcement);
+      const applied = (req.body?.permissions && typeof req.body.permissions === 'object')
+        ? await changePermissions(req.production.id, channelId, req.body.permissions)
+        : [];
       const version = await pushConfiguration(req.production.id);
 
       // The response says what was actually enforced. A `PATCH` that returns
@@ -482,6 +491,13 @@ export function createApp() {
           : {}),
       });
     });
+
+  // MARK: - Companion / Stream Deck gateway
+
+  mountGateway(app, {
+    fail, authenticate, withProduction, requireAdminRole, normalizeId,
+    changePermissions, pushConfiguration, adminRoles: ADMIN_ROLES,
+  });
 
   // MARK: - Realtime
 
