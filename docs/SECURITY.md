@@ -36,6 +36,11 @@ Korlátos (alapból 200 bejegyzés), csak a memóriában él, és a munkamenette
 együtt elvész. Lemezre írni külön megőrzési kérdés, amit még senki nem
 válaszolt meg — addig nem írjuk le.
 
+⚠️ **Eltérés (2026-12-17):** a háttér-PTT hibakereséséhez bekerült
+`FlycomDiagnostics` Release buildben is a lemezre ír (`Documents/flycom-diag.log`,
+méretkorlát nélkül; PTT-események és csatornanevek). Ez a fenti szabályt
+megkerüli. Döntés és javítás nyitott — lásd [PRIVACY.md](PRIVACY.md) 2.4 (D6).
+
 ## Kliensoldali állapot (M1)
 
 - `AuthService`: egyszerre egy token-frissítés; `401`-re a munkamenet törlődik,
@@ -48,6 +53,11 @@ válaszolt meg — addig nem írjuk le.
 ## Nyitott feladatok
 
 - threat model a választott backendhez
-- privacy manifest és App Store privacy answers
+- ~~privacy manifest~~ — `FlyAboveIntercom/Resources/PrivacyInfo.xcprivacy`;
+  az App Store privacy válaszok javaslata: [APP_STORE_CHECKLIST.md](APP_STORE_CHECKLIST.md)
 - certificate pinning szükségességének értékelése
-- incidenskezelési és kulcsrotációs folyamat
+- incidenskezelési és kulcsrotációs folyamat — tervezet:
+  [INCIDENT_RESPONSE.md](INCIDENT_RESPONSE.md) (szárazgyakorlat még nem volt)
+- adatkezelési tájékoztató — tervezet, nyitott döntésekkel: [PRIVACY.md](PRIVACY.md)
+- éles `wss://` kikényszerítése a telepítőben és az ellenőrző szkriptben is
+  (nem csak a szerver indulásakor) — kész, szárazon mérve
