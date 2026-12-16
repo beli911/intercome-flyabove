@@ -9,6 +9,7 @@
 #   deployment/data.sh backup  <ssh-cél> [mappa]     adatbázis-mentés a Macre
 #   deployment/data.sh restore <ssh-cél> <fájl.db>   mentés visszatöltése
 #   deployment/data.sh move-env <régi-cél> <új-cél>  a titkok (.env) átvitele
+#   deployment/data.sh end-sessions <cél> <email|--all>  munkamenetek megszüntetése
 #
 # A mentés SZEMÉLYES ADAT (nevek, e-mailek, jelszó-hashek): git és Drive TILOS.
 # Alap hely: a T7, ha csatolva van, különben ~/flycom-backups (chmod 700).
@@ -91,6 +92,19 @@ case "$CMD" in
     rssh "$TO" "grep -c '^JWT_SECRET=.\{32,\}' $RDIR/deployment/.env >/dev/null" \
       || die "az átvitt .env hiányos (nincs benne érvényes JWT_SECRET)"
     echo "  kész (a titkok nem jelentek meg sehol). Következő: deploy.sh az új gépre."
+    ;;
+
+  end-sessions)
+    TARGET="${1:?meg kell adni a célgépet}"; WHO="${2:?meg kell adni az e-mail címet vagy a --all kapcsolót}"
+    # Csak ártalmatlan karakterek: az érték az ssh-parancssorba kerül.
+    [ "$WHO" = "--all" ] || [[ "$WHO" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] \
+      || die "nem e-mail cím és nem --all: $WHO"
+    # Refresh tokenek visszavonása + session_version növelése (lásd a .mjs
+    # fejét: a JWT_SECRET rotálása vagy a puszta sv-növelés NEM elég).
+    echo "==> Munkamenetek megszüntetése: $TARGET · $WHO"
+    rssh "$TARGET" "$(compose exec -T flycom-api node --input-type=module - "'$WHO'")" \
+      < "$(dirname "$0")/end-sessions.mjs" \
+      || die "a munkamenetek megszüntetése nem sikerült"
     ;;
 
   *)
