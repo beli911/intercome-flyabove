@@ -228,7 +228,10 @@ bizonyult.
 ## M4 – Üzembiztosság
 
 - redundáns signaling és media node
-- hálózatváltási tesztek
+- hálózatváltási tesztek — kliensoldal kész, unit tesztekkel: injektálható
+  útvonalfigyelő (`NWPathMonitor`), a váltáskor azonnali, single-flight LiveKit
+  quick reconnect, külön „Nincs hálózat" állapot, és a reconnect nem nyit
+  mikrofont. Fizikai iPhone-on Wi-Fi↔mobil váltással még nincs mérve.
 - hosszú, 8–12 órás soak teszt
 - TestFlight pilot produkció
 - incidensnapló és privacy dokumentumok

@@ -5,6 +5,10 @@ enum ConnectionState: Equatable, Sendable {
     case connecting
     case connected
     case reconnecting
+    /// The session is up, but the phone has no usable network path. Kept apart
+    /// from `reconnecting`: "the server is slow" and "you walked out of Wi-Fi
+    /// with no cellular" ask for different things from the operator.
+    case offline
     case failed(message: String)
 
     var title: String {
@@ -13,8 +17,14 @@ enum ConnectionState: Equatable, Sendable {
         case .connecting: "Kapcsolódás…"
         case .connected: "Kapcsolódva"
         case .reconnecting: "Újracsatlakozás…"
+        case .offline: "Nincs hálózat"
         case .failed: "Kapcsolati hiba"
         }
+    }
+
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
     }
 }
 

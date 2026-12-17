@@ -15,11 +15,39 @@ enum ConnectionAggregation {
     /// A channel that has dropped while the others are fine is exactly the case
     /// an operator must see: hidden behind a healthy room, it is how a cue gets
     /// missed. Anything short of all-connected therefore reads as reconnecting.
-    static func state(from rooms: [RoomLinkState]) -> ConnectionState {
+    ///
+    /// Without a network path, joined rooms read as `offline` whatever LiveKit
+    /// says about them: each room would otherwise report its own reconnect,
+    /// and "reconnecting" hides the one fact the operator can act on.
+    static func state(
+        from rooms: [RoomLinkState],
+        isNetworkAvailable: Bool = true
+    ) -> ConnectionState {
         guard !rooms.isEmpty else { return .disconnected }
+        guard isNetworkAvailable else { return .offline }
         if rooms.allSatisfy({ $0 == .connected }) { return .connected }
         if rooms.allSatisfy({ $0 == .disconnected }) { return .disconnected }
         return .reconnecting
+    }
+
+    /// The same verdict, with the lines the user still wants counted even when
+    /// no room exists for them.
+    ///
+    /// Such a line is being rebuilt: recovery has left it and not yet joined
+    /// again, or was parked in between while offline. Counting only the rooms
+    /// that exist would let it vanish from the verdict — and when it was the
+    /// only one, take the whole session with it, because no rooms at all reads
+    /// as `disconnected`.
+    static func state(
+        rooms: [UUID: RoomLinkState],
+        wanted: Set<UUID>,
+        isNetworkAvailable: Bool
+    ) -> ConnectionState {
+        var links = rooms
+        for channelID in wanted where links[channelID] == nil {
+            links[channelID] = .connecting
+        }
+        return state(from: Array(links.values), isNetworkAvailable: isNetworkAvailable)
     }
 }
 
@@ -68,6 +96,12 @@ protocol IntercomTransport: Sendable {
     /// silently fails to witness the requirement, and every caller then gets an
     /// empty stream instead of a compile error.
     func events() async -> AsyncStream<IntercomTransportEvent>
+
+    /// The phone's network path changed under a live session.
+    ///
+    /// Called one at a time, newest path last (`NetworkChangeCoordinator`).
+    /// Must never open a microphone: a reconnect restores lines, not Talk.
+    func handleNetworkChange(_ change: NetworkPathChange) async
 }
 
 enum IntercomTransportError: LocalizedError {
@@ -97,4 +131,8 @@ enum IntercomTransportError: LocalizedError {
 extension IntercomTransport {
     /// Aki nem nyúl a hang-munkamenethez, annak nincs mit elengednie.
     func setAudioSessionManagedExternally(_: Bool) async {}
+
+    /// A transport without a network of its own (preview, test doubles) has
+    /// nothing to reconnect.
+    func handleNetworkChange(_: NetworkPathChange) async {}
 }

@@ -79,6 +79,19 @@ struct MonitorView: View {
                 )
             }
 
+            if let path = viewModel.networkPath {
+                // Which link the phone is on is the first question after a
+                // dropout, and the answer is not visible anywhere else.
+                MonoLabel(
+                    text: path.isSatisfied
+                        ? "HÁLÓZAT · \((path.interface?.title ?? "ismeretlen").uppercased())"
+                        : "NINCS HÁLÓZAT",
+                    size: 11,
+                    weight: .bold,
+                    color: path.isSatisfied ? DS.ink2 : DS.live
+                )
+            }
+
             if viewModel.statistics == nil {
                 // The figures come from LiveKit's per-track statistics, so
                 // there is nothing to measure until audio is actually moving.

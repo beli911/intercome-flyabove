@@ -40,6 +40,13 @@ final class EventLog: ObservableObject {
         /// The server sent something this client cannot act on. Recorded rather
         /// than trapped: a malformed response should be diagnosable, not fatal.
         case invalidServerResponse
+        /// The phone lost every usable network path.
+        case networkLost
+        /// A usable path is back after a loss.
+        case networkRestored
+        /// The path moved while staying usable (Wi-Fi to cellular, or between
+        /// two Wi-Fi networks).
+        case networkChanged
 
         var title: String {
             switch self {
@@ -61,6 +68,9 @@ final class EventLog: ObservableObject {
             case .privateCallEnded: "PRIVÁT HÍVÁS VÉGE"
             case .failsafeDisconnect: "BIZTONSÁGI BONTÁS"
             case .invalidServerResponse: "HIBÁS SZERVERVÁLASZ"
+            case .networkLost: "NINCS HÁLÓZAT"
+            case .networkRestored: "HÁLÓZAT VISSZAJÖTT"
+            case .networkChanged: "HÁLÓZATVÁLTÁS"
             }
         }
     }

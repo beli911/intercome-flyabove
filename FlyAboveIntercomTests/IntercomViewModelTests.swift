@@ -979,7 +979,281 @@ final class IntercomViewModelTests: XCTestCase {
         XCTAssertNil(subject.backgroundLine)
     }
 
+    // MARK: - Network path
+
+    private let wifiPath = NetworkPathSnapshot(
+        isSatisfied: true, interface: .wifi, interfaceName: "en0", gateways: ["192.168.1.1"]
+    )
+    private let otherWifiPath = NetworkPathSnapshot(
+        isSatisfied: true, interface: .wifi, interfaceName: "en0", gateways: ["10.0.0.1"]
+    )
+    private let cellularPath = NetworkPathSnapshot(
+        isSatisfied: true, interface: .cellular, interfaceName: "pdp_ip0"
+    )
+
+    func testFirstPathReadingIsNotTreatedAsAHandover() async {
+        let (subject, transport, _, _) = await makeNetworkSubject()
+
+        // The baseline from `makeNetworkSubject` must not restart anything.
+        let changes = await transport.networkChangesValue()
+        XCTAssertTrue(changes.isEmpty)
+        XCTAssertFalse(subject.events.entries.contains { $0.code == .networkChanged })
+        XCTAssertEqual(subject.connectionState, .connected)
+    }
+
+    func testLosingTheNetworkShowsOfflineNotReconnecting() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+
+        await deliver(.offline, via: network, to: subject)
+
+        XCTAssertEqual(subject.connectionState, .offline)
+        XCTAssertEqual(subject.connectionState.title, "Nincs hálózat")
+        XCTAssertTrue(subject.isSessionActive, "Offline is still a session: no second connect.")
+        let lost = subject.events.entries.first { $0.code == .networkLost }
+        XCTAssertEqual(lost?.severity, .warning)
+        let changes = await transport.networkChangesValue()
+        XCTAssertEqual(changes, [.lost])
+    }
+
+    func testRoomsReconnectingWhileOfflineStillReadOffline() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        await deliver(.offline, via: network, to: subject)
+
+        // Every room reports its own reconnect while there is no route. The
+        // statistics event after it is a barrier: the stream is in order, so
+        // once it has landed the state change has been applied too.
+        await transport.emit(.connectionStateChanged(.reconnecting))
+        await transport.emit(.statistics(IntercomStatistics(updatedAt: Date(timeIntervalSince1970: 7))))
+        await waitUntil { subject.statistics?.updatedAt == Date(timeIntervalSince1970: 7) }
+
+        XCTAssertEqual(subject.connectionState, .offline)
+    }
+
+    func testEveryRoomDownWhileOfflineDoesNotEndTheSession() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        await deliver(.offline, via: network, to: subject)
+
+        await transport.emit(.connectionStateChanged(.disconnected))
+        await transport.emit(.statistics(IntercomStatistics(updatedAt: Date(timeIntervalSince1970: 9))))
+        await waitUntil { subject.statistics?.updatedAt == Date(timeIntervalSince1970: 9) }
+
+        // `disconnected` here would stop the view model listening to the
+        // transport at all, and the line could never come back on its own.
+        XCTAssertEqual(subject.connectionState, .offline)
+        XCTAssertTrue(subject.isSessionActive)
+    }
+
+    func testAHardFailureIsNotMaskedByOffline() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        await deliver(.offline, via: network, to: subject)
+
+        await transport.emit(.connectionStateChanged(.failed(message: "Egy vonal nem állítható helyre.")))
+
+        await waitUntil { subject.connectionState == .failed(message: "Egy vonal nem állítható helyre.") }
+    }
+
+    func testConnectIsIgnoredWhileOffline() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        await deliver(.offline, via: network, to: subject)
+        let before = await transport.connectCount()
+
+        await subject.connect()
+
+        let after = await transport.connectCount()
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(subject.connectionState, .offline)
+    }
+
+    func testNetworkLossReleasesTalkAndTheReconnectNeverReopensIt() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        subject.talkMode = .latch
+        let channelID = try! XCTUnwrap(subject.configuration.channels.first?.id)
+        await subject.setTalking(true, channelID: channelID)
+        XCTAssertEqual(subject.activeTalkChannelCount, 1)
+
+        await deliver(.offline, via: network, to: subject)
+
+        // Nothing leaves the phone without a path; the button must say so.
+        XCTAssertEqual(subject.activeTalkChannelCount, 0)
+        var calls = await transport.talkCallsValue()
+        XCTAssertEqual(calls.last, .init(enabled: false, channelID: channelID))
+        XCTAssertTrue(subject.events.entries.contains { $0.code == .talkStoppedBySystem })
+
+        // The path returns and the transport reports every room back up.
+        await transport.respondToNetworkChanges(with: .connected)
+        await deliver(wifiPath, via: network, to: subject)
+        await waitUntil { subject.connectionState == .connected }
+        await subject.waitForTalkWorkToSettle()
+
+        // Exactly the one press the operator made, and nothing since: a
+        // reconnect restores the line, never the microphone.
+        calls = await transport.talkCallsValue()
+        XCTAssertEqual(calls.filter(\.enabled).count, 1, "\(calls)")
+        XCTAssertEqual(calls.last?.enabled, false)
+        XCTAssertEqual(subject.activeTalkChannelCount, 0)
+    }
+
+    func testTalkWorksAgainOnceTheLineIsBack() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        let channelID = try! XCTUnwrap(subject.configuration.channels.first?.id)
+        await transport.respondToNetworkChanges(with: .connected)
+        await deliver(.offline, via: network, to: subject)
+        await deliver(wifiPath, via: network, to: subject)
+        await waitUntil { subject.connectionState == .connected }
+
+        await subject.setTalking(true, channelID: channelID)
+
+        XCTAssertEqual(subject.activeTalkChannelCount, 1)
+        let calls = await transport.talkCallsValue()
+        XCTAssertEqual(calls.last, .init(enabled: true, channelID: channelID))
+    }
+
+    func testTalkIsRefusedWhileOffline() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        let channelID = try! XCTUnwrap(subject.configuration.channels.first?.id)
+        await deliver(.offline, via: network, to: subject)
+
+        subject.requestTalking(true, channelID: channelID)
+        await subject.waitForTalkWorkToSettle()
+
+        XCTAssertEqual(subject.activeTalkChannelCount, 0)
+        let calls = await transport.talkCallsValue()
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testRestoredPathReadsReconnectingUntilTheTransportConfirms() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        await deliver(.offline, via: network, to: subject)
+
+        await deliver(cellularPath, via: network, to: subject)
+
+        // The rooms have not proved anything yet.
+        XCTAssertEqual(subject.connectionState, .reconnecting)
+        let restored = subject.events.entries.first { $0.code == .networkRestored }
+        XCTAssertEqual(restored?.detail, "mobil")
+        let changes = await transport.networkChangesValue()
+        XCTAssertEqual(changes, [.lost, .restored(.cellular)])
+
+        await transport.emit(.connectionStateChanged(.connected))
+        await waitUntil { subject.connectionState == .connected }
+    }
+
+    func testHandoverIsLoggedWithBothSides() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+
+        await deliver(cellularPath, via: network, to: subject)
+
+        let entry = subject.events.entries.first { $0.code == .networkChanged }
+        XCTAssertEqual(entry?.detail, "Wi-Fi → mobil")
+        let changes = await transport.networkChangesValue()
+        XCTAssertEqual(changes, [.switched(from: .wifi, to: .cellular)])
+    }
+
+    func testABurstOfPathChangesIsHandledOneAtATimeAndCollapsed() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+
+        // Hold the transport inside the first reaction...
+        await transport.blockNextNetworkChange()
+        network.send(cellularPath)
+        let entered = await transport.waitUntilNetworkBlocked()
+        XCTAssertTrue(entered, "A hálózati reakció nem indult el.")
+
+        // ...while the handover keeps flapping.
+        await deliver(.offline, via: network, to: subject, settle: false)
+        await deliver(wifiPath, via: network, to: subject, settle: false)
+        await deliver(otherWifiPath, via: network, to: subject, settle: false)
+
+        await transport.unblockNetworkChange()
+        await subject.waitForNetworkWorkToSettle()
+
+        // The first one, then only the newest of the burst.
+        let changes = await transport.networkChangesValue()
+        XCTAssertEqual(changes, [
+            .switched(from: .wifi, to: .cellular),
+            .switched(from: .wifi, to: .wifi)
+        ])
+        let concurrency = await transport.maximumNetworkConcurrency()
+        XCTAssertEqual(concurrency, 1)
+    }
+
+    func testPathChangesWithoutASessionAreOnlyLogged() async {
+        let transport = TransportSpy()
+        let network = NetworkPathSpy()
+        let subject = IntercomViewModel(
+            transport: transport,
+            audioSession: AudioSessionSpy(permissionGranted: true),
+            networkMonitor: network
+        )
+        await deliver(wifiPath, via: network, to: subject)
+
+        await deliver(cellularPath, via: network, to: subject)
+        await deliver(.offline, via: network, to: subject)
+
+        XCTAssertEqual(subject.connectionState, .disconnected)
+        XCTAssertTrue(subject.events.entries.contains { $0.code == .networkLost })
+        let changes = await transport.networkChangesValue()
+        XCTAssertTrue(changes.isEmpty)
+    }
+
+    func testAMicrophoneThatWillNotStopOnNetworkLossStillTripsTheFailSafe() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        let channelID = try! XCTUnwrap(subject.configuration.channels.first?.id)
+        await subject.setTalking(true, channelID: channelID)
+        await transport.failTalkCalls(enabling: false, disabling: true)
+
+        await deliver(.offline, via: network, to: subject)
+
+        // The release on network loss goes through the same reconciler as any
+        // other, so the existing invariant holds: an unconfirmed stop drops the
+        // session rather than leaving a microphone open behind a dark button.
+        XCTAssertEqual(subject.connectionState, .disconnected)
+        let disconnects = await transport.disconnectCount()
+        XCTAssertEqual(disconnects, 1)
+        XCTAssertEqual(subject.activeTalkChannelCount, 0)
+    }
+
+    func testDisconnectingWhileOfflineEndsCleanly() async {
+        let (subject, transport, _, network) = await makeNetworkSubject()
+        await deliver(.offline, via: network, to: subject)
+
+        await subject.disconnect()
+        await deliver(wifiPath, via: network, to: subject)
+
+        XCTAssertEqual(subject.connectionState, .disconnected)
+        // Only the loss reached the transport; the return found no session.
+        let changes = await transport.networkChangesValue()
+        XCTAssertEqual(changes, [.lost])
+    }
+
     // MARK: - Helpers
+
+    /// Connected, with a Wi-Fi baseline already read.
+    private func makeNetworkSubject() async -> (IntercomViewModel, TransportSpy, AudioSessionSpy, NetworkPathSpy) {
+        let transport = TransportSpy()
+        let audio = AudioSessionSpy(permissionGranted: true)
+        let network = NetworkPathSpy()
+        let subject = IntercomViewModel(transport: transport, audioSession: audio, networkMonitor: network)
+        await subject.connect()
+        XCTAssertEqual(subject.connectionState, .connected)
+        await deliver(wifiPath, via: network, to: subject)
+        return (subject, transport, audio, network)
+    }
+
+    /// Sends one reading and waits until the view model has taken it and — by
+    /// default — everything it started has finished. No fixed sleeps: the wait
+    /// is on the reading itself, then on the work it queued.
+    private func deliver(
+        _ path: NetworkPathSnapshot,
+        via network: NetworkPathSpy,
+        to subject: IntercomViewModel,
+        settle: Bool = true,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        network.send(path)
+        await waitUntil(file: file, line: line) { subject.networkPath == path }
+        if settle { await subject.waitForNetworkWorkToSettle() }
+    }
 
     private func makeConnectedSubject() async -> (IntercomViewModel, TransportSpy, AudioSessionSpy) {
         let transport = TransportSpy()
@@ -1154,6 +1428,64 @@ private actor TransportSpy: IntercomTransport {
     func emit(_ event: IntercomTransportEvent) { continuation.yield(event) }
     func connectedValue() -> Bool { didConnect }
     func talkCallsValue() -> [TalkCall] { talkCalls }
+
+    // Network path
+
+    private(set) var networkChanges: [NetworkPathChange] = []
+    private var networkResponse: ConnectionState?
+    private var blockNextNetwork = false
+    private var isNetworkBlocked = false
+    private var networkGate: CheckedContinuation<Void, Never>?
+    private var networkRunning = 0
+    private var networkMaximum = 0
+
+    /// What the real transport would report once its reconnect work has run.
+    func respondToNetworkChanges(with state: ConnectionState?) { networkResponse = state }
+    func blockNextNetworkChange() { blockNextNetwork = true }
+
+    func waitUntilNetworkBlocked(timeout: TimeInterval = 2) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !isNetworkBlocked, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return isNetworkBlocked
+    }
+
+    func unblockNetworkChange() {
+        isNetworkBlocked = false
+        networkGate?.resume()
+        networkGate = nil
+    }
+
+    func handleNetworkChange(_ change: NetworkPathChange) async {
+        networkRunning += 1
+        networkMaximum = max(networkMaximum, networkRunning)
+        defer { networkRunning -= 1 }
+        networkChanges.append(change)
+        if blockNextNetwork {
+            blockNextNetwork = false
+            isNetworkBlocked = true
+            await withCheckedContinuation { continuation in networkGate = continuation }
+        }
+        if let networkResponse { continuation.yield(.connectionStateChanged(networkResponse)) }
+    }
+
+    func networkChangesValue() -> [NetworkPathChange] { networkChanges }
+    func maximumNetworkConcurrency() -> Int { networkMaximum }
+}
+
+/// Path readings a test controls. The stream buffers, so a reading sent before
+/// the view model starts listening is still delivered, in order.
+private final class NetworkPathSpy: NetworkPathMonitoring, @unchecked Sendable {
+    private let stream: AsyncStream<NetworkPathSnapshot>
+    private let continuation: AsyncStream<NetworkPathSnapshot>.Continuation
+
+    init() {
+        (stream, continuation) = AsyncStream.makeStream()
+    }
+
+    func paths() -> AsyncStream<NetworkPathSnapshot> { stream }
+    func send(_ path: NetworkPathSnapshot) { continuation.yield(path) }
 }
 
 private actor AudioSessionSpy: AudioSessionControlling {

@@ -303,7 +303,9 @@ final class AppEnvironment: ObservableObject {
             audioSession: audioSession,
             // Only on the real transport: a preview session must not take a
             // system line the operator would then see on their lock screen.
-            backgroundTalk: PushToTalkService()
+            backgroundTalk: PushToTalkService(),
+            // Only the real transport has rooms a handover can strand.
+            networkMonitor: SystemNetworkPathMonitor()
         )
         // The view model does not fetch; it applies. Fetching lives here,
         // where the API does.
