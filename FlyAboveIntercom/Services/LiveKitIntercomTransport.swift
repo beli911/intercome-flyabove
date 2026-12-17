@@ -147,7 +147,15 @@ actor LiveKitIntercomTransport: IntercomTransport {
     func setListening(_ enabled: Bool, channelID: UUID) async throws {
         if enabled {
             wantsListening.insert(channelID)
-            try await join(channelID: channelID)
+            do {
+                try await join(channelID: channelID)
+            } catch {
+                // The view model puts the switch back to off. Keeping the wish
+                // here would let the next path change rejoin a line the UI
+                // shows as off — and with a listen grant, play its audio.
+                wantsListening.remove(channelID)
+                throw error
+            }
         } else {
             wantsListening.remove(channelID)
             await releaseRoomIfUnwanted(channelID: channelID)
@@ -180,7 +188,15 @@ actor LiveKitIntercomTransport: IntercomTransport {
         if enabled {
             // Pressing Talk on a channel we only had a grant for joins it now.
             wantsTalking.insert(channelID)
-            try await join(channelID: channelID)
+            do {
+                try await join(channelID: channelID)
+            } catch {
+                // The view model releases the button on this error. A stale
+                // wish would count as a line being rebuilt forever, hold the
+                // header at "reconnecting" and lock every control behind it.
+                wantsTalking.remove(channelID)
+                throw error
+            }
         } else {
             wantsTalking.remove(channelID)
         }
@@ -391,23 +407,23 @@ actor LiveKitIntercomTransport: IntercomTransport {
             guard sessions[channelID] != nil else { return }
             let link = RoomLinkState(state)
             roomStates[channelID] = link
-            if link == .reconnecting || link == .disconnected {
+            let reaction = RoomLinkReaction.reaction(
+                to: link,
+                isTalkWanted: wantsTalking.contains(channelID)
+            )
+            if reaction.releaseTalk {
                 // The publisher transport is gone; the Talk button must not
                 // keep claiming we are on air.
                 wantsTalking.remove(channelID)
                 emit(.talkStopped(channelID: channelID))
-                // And the track itself has to be muted, not just forgotten: a
-                // full reconnect re-publishes every *unmuted* local track
-                // (`LocalParticipant.republishAllTracks`), which would put the
-                // microphone back on air behind a released button.
+            }
+            if reaction.silenceMicrophone {
+                // Muted, not just forgotten: a full reconnect re-publishes
+                // every unmuted local track, which would put the microphone
+                // back on air behind a released button.
                 Task { [weak self] in await self?.silenceMicrophone(channelID: channelID) }
             }
-            if link == .connected, !wantsTalking.contains(channelID) {
-                // Belt and braces for the same case: whatever the reconnect
-                // restored, a line nobody is pressing comes back silent.
-                Task { [weak self] in await self?.silenceMicrophone(channelID: channelID) }
-            }
-            if link == .disconnected {
+            if reaction.recover {
                 // LiveKit has exhausted its own reconnect attempts. If we still
                 // want this line, the most likely reason a rejoin would fail is
                 // a stale grant, so recovery re-mints before trying again.
@@ -616,6 +632,23 @@ actor LiveKitIntercomTransport: IntercomTransport {
                 emit(.connectionStateChanged(aggregatedConnectionState()))
                 return
             } catch {
+                // The join is a task of its own, and cancelling this recovery
+                // does not reach it. Parked by a lost path while the join was
+                // still out, the restored path saw it in flight and left it be
+                // (`leaveToSDK`); now it has failed, and nothing else would
+                // rebuild the line.
+                if Task.isCancelled {
+                    if NetworkRecoveryPlan.shouldRestartAfterInterruptedJoin(
+                        isWanted: wantsListening.contains(channelID) || wantsTalking.contains(channelID),
+                        hasSession: sessions[channelID] != nil,
+                        hasSuccessor: recoveryTasks[channelID].map { $0.token != token } ?? false,
+                        isNetworkAvailable: isNetworkAvailable
+                    ) {
+                        recoveryTasks[channelID] = nil
+                        scheduleRecovery(channelID: channelID, immediately: true)
+                    }
+                    return
+                }
                 continue
             }
         }

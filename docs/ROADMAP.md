@@ -228,10 +228,13 @@ bizonyult.
 ## M4 – Üzembiztosság
 
 - redundáns signaling és media node
-- hálózatváltási tesztek — kliensoldal kész, unit tesztekkel: injektálható
-  útvonalfigyelő (`NWPathMonitor`), a váltáskor azonnali, single-flight LiveKit
-  quick reconnect, külön „Nincs hálózat" állapot, és a reconnect nem nyit
-  mikrofont. Fizikai iPhone-on Wi-Fi↔mobil váltással még nincs mérve.
+- hálózatváltási tesztek — kliensoldal megírva: injektálható útvonalfigyelő
+  (`NWPathMonitor`), a váltáskor azonnali, single-flight LiveKit quick
+  reconnect, külön „Nincs hálózat" állapot, és a reconnect nem nyit mikrofont.
+  Unit teszt fedi a döntési szabályokat (terv, aggregálás, szobaállapot-reakció)
+  és a transportot szoba nélkül (elbukott join, szoba nélküli munkamenet).
+  Élő szobán (quick reconnect, mikrofon-némítás) NINCS teszt — ehhez LiveKit
+  szerver kell; fizikai iPhone-on Wi-Fi↔mobil váltással sincs mérve.
 - hosszú, 8–12 órás soak teszt
 - TestFlight pilot produkció
 - incidensnapló és privacy dokumentumok

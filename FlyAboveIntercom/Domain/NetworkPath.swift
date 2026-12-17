@@ -154,6 +154,21 @@ enum NetworkRecoveryPlan {
         }
         return actions
     }
+
+    /// A recovery was cancelled while its join was still out, and that join
+    /// has now failed. Restart it if nobody else will.
+    ///
+    /// Offline is left alone: the line has no room and no join any more, so
+    /// the restored path plans `rejoinNow` for it. A successor already owns
+    /// the line; a session means the line is up after all.
+    static func shouldRestartAfterInterruptedJoin(
+        isWanted: Bool,
+        hasSession: Bool,
+        hasSuccessor: Bool,
+        isNetworkAvailable: Bool
+    ) -> Bool {
+        isWanted && !hasSession && !hasSuccessor && isNetworkAvailable
+    }
 }
 
 /// Runs network-change handling one at a time, and folds a burst into one.

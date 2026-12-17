@@ -38,6 +38,14 @@ enum ConnectionAggregation {
     /// that exist would let it vanish from the verdict — and when it was the
     /// only one, take the whole session with it, because no rooms at all reads
     /// as `disconnected`.
+    ///
+    /// Only for a live session. There, no line at all is not a drop: a
+    /// talk-only desk holds no room until Talk is pressed, and `connect()`
+    /// already reported such a session `connected`. Reading it `disconnected`
+    /// on the next path change ended the session in the view model while the
+    /// transport was still up. The caller must therefore keep `wanted` honest:
+    /// a wish whose join failed has to be withdrawn, or it reads as a line
+    /// being rebuilt for ever.
     static func state(
         rooms: [UUID: RoomLinkState],
         wanted: Set<UUID>,
@@ -47,7 +55,38 @@ enum ConnectionAggregation {
         for channelID in wanted where links[channelID] == nil {
             links[channelID] = .connecting
         }
+        guard !links.isEmpty else { return isNetworkAvailable ? .connected : .offline }
         return state(from: Array(links.values), isNetworkAvailable: isNetworkAvailable)
+    }
+}
+
+/// What the transport does when one room reports a new link state.
+///
+/// Kept apart from the transport so the microphone rule can be tested without
+/// a LiveKit server: a full reconnect re-publishes every *unmuted* local track
+/// (`LocalParticipant.republishAllTracks`), so a line that drops must have its
+/// microphone muted, not merely forgotten.
+struct RoomLinkReaction: Sendable, Equatable {
+    /// Tell the UI Talk is off and forget the press.
+    var releaseTalk = false
+    /// Mute the local microphone track on this room.
+    var silenceMicrophone = false
+    /// LiveKit gave up; rebuild the room ourselves.
+    var recover = false
+
+    static func reaction(to link: RoomLinkState, isTalkWanted: Bool) -> RoomLinkReaction {
+        switch link {
+        case .reconnecting:
+            RoomLinkReaction(releaseTalk: true, silenceMicrophone: true)
+        case .disconnected:
+            RoomLinkReaction(releaseTalk: true, silenceMicrophone: true, recover: true)
+        case .connected:
+            // Whatever the reconnect restored, a line nobody is pressing comes
+            // back silent.
+            RoomLinkReaction(silenceMicrophone: !isTalkWanted)
+        case .connecting:
+            RoomLinkReaction()
+        }
     }
 }
 

@@ -162,11 +162,71 @@ final class NetworkPathTests: XCTestCase {
         )
     }
 
-    func testNothingWantedAndNoRoomsIsDisconnected() {
+    func testALiveSessionWithNoLineIsConnectedNotDisconnected() {
+        // A talk-only desk holds no room until Talk is pressed. `connect()`
+        // reports it `connected`; the first path change used to report it
+        // `disconnected`, which ended the session in the view model.
         XCTAssertEqual(
             ConnectionAggregation.state(rooms: [:], wanted: [], isNetworkAvailable: true),
-            .disconnected
+            .connected
         )
+        XCTAssertEqual(
+            ConnectionAggregation.state(rooms: [:], wanted: [], isNetworkAvailable: false),
+            .offline
+        )
+    }
+
+    // MARK: - Room link reaction
+
+    func testADroppingLineMutesTheMicrophoneNotJustTheButton() {
+        // A full reconnect re-publishes every unmuted local track.
+        for link in [RoomLinkState.reconnecting, .disconnected] {
+            for talking in [true, false] {
+                let reaction = RoomLinkReaction.reaction(to: link, isTalkWanted: talking)
+                XCTAssertTrue(reaction.releaseTalk, "\(link)")
+                XCTAssertTrue(reaction.silenceMicrophone, "\(link)")
+            }
+        }
+    }
+
+    func testOnlyAGivenUpLineIsRebuiltByUs() {
+        XCTAssertTrue(RoomLinkReaction.reaction(to: .disconnected, isTalkWanted: false).recover)
+        XCTAssertFalse(RoomLinkReaction.reaction(to: .reconnecting, isTalkWanted: false).recover)
+        XCTAssertFalse(RoomLinkReaction.reaction(to: .connected, isTalkWanted: false).recover)
+    }
+
+    func testAReconnectedLineComesBackSilentUnlessSomeoneIsPressing() {
+        XCTAssertEqual(
+            RoomLinkReaction.reaction(to: .connected, isTalkWanted: false),
+            RoomLinkReaction(silenceMicrophone: true)
+        )
+        // A press that landed meanwhile must not be muted under the finger.
+        XCTAssertEqual(RoomLinkReaction.reaction(to: .connected, isTalkWanted: true), RoomLinkReaction())
+        XCTAssertEqual(RoomLinkReaction.reaction(to: .connecting, isTalkWanted: false), RoomLinkReaction())
+    }
+
+    // MARK: - Interrupted recovery
+
+    func testAJoinThatFailsAfterItsRecoveryWasParkedIsRestartedOnline() {
+        XCTAssertTrue(NetworkRecoveryPlan.shouldRestartAfterInterruptedJoin(
+            isWanted: true, hasSession: false, hasSuccessor: false, isNetworkAvailable: true
+        ))
+    }
+
+    func testAnInterruptedJoinIsLeftAloneWhenSomethingElseCovers() {
+        // Offline: the restored path plans `rejoinNow` for a line with no room.
+        XCTAssertFalse(NetworkRecoveryPlan.shouldRestartAfterInterruptedJoin(
+            isWanted: true, hasSession: false, hasSuccessor: false, isNetworkAvailable: false
+        ))
+        XCTAssertFalse(NetworkRecoveryPlan.shouldRestartAfterInterruptedJoin(
+            isWanted: true, hasSession: false, hasSuccessor: true, isNetworkAvailable: true
+        ))
+        XCTAssertFalse(NetworkRecoveryPlan.shouldRestartAfterInterruptedJoin(
+            isWanted: true, hasSession: true, hasSuccessor: false, isNetworkAvailable: true
+        ))
+        XCTAssertFalse(NetworkRecoveryPlan.shouldRestartAfterInterruptedJoin(
+            isWanted: false, hasSession: false, hasSuccessor: false, isNetworkAvailable: true
+        ))
     }
 
     func testOfflineHasItsOwnTitle() {
