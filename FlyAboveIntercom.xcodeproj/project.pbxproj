@@ -16,6 +16,7 @@
 		A00100000000000000000007 /* UI/RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00100000000000000000007 /* UI/RootView.swift */; };
 		A00100000000000000000008 /* UI/Components/ChannelRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00100000000000000000008 /* UI/Components/ChannelRow.swift */; };
 		A00100000000000000000009 /* Resources/Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B00100000000000000000009 /* Resources/Assets.xcassets */; };
+		A0F1A0000000000000000001 /* Resources/PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B0F1A0000000000000000001 /* Resources/PrivacyInfo.xcprivacy */; };
 		A0010000000000000000000A /* IntercomViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0010000000000000000000A /* IntercomViewModelTests.swift */; };
 		A0010000000000000000000B /* APIModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0010000000000000000000E /* APIModels.swift */; };
 		A0010000000000000000000C /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0010000000000000000000F /* APIClient.swift */; };
@@ -82,6 +83,7 @@
 		B00100000000000000000009 /* Resources/Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Resources/Assets.xcassets; sourceTree = "<group>"; };
 		B0010000000000000000000A /* IntercomViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntercomViewModelTests.swift; sourceTree = "<group>"; };
 		B0010000000000000000000B /* Resources/Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Resources/Info.plist; sourceTree = "<group>"; };
+		B0F1A0000000000000000001 /* Resources/PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = Resources/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B0010000000000000000000C /* FlyAboveIntercom.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FlyAboveIntercom.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0010000000000000000000D /* FlyAboveIntercomTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FlyAboveIntercomTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0010000000000000000000E /* APIModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIModels.swift; sourceTree = "<group>"; };
@@ -221,6 +223,7 @@
 				B00100000000000000000008 /* UI/Components/ChannelRow.swift */,
 				B00100000000000000000009 /* Resources/Assets.xcassets */,
 				B0010000000000000000000B /* Resources/Info.plist */,
+				B0F1A0000000000000000001 /* Resources/PrivacyInfo.xcprivacy */,
 				B0010000000000000000001A /* UI/DesignSystem.swift */,
 				B0010000000000000000001B /* UI/ChannelSettingsView.swift */,
 				B0010000000000000000001C /* Features/Profile/ProfileView.swift */,
@@ -364,6 +367,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A00100000000000000000009 /* Resources/Assets.xcassets in Resources */,
+				A0F1A0000000000000000001 /* Resources/PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

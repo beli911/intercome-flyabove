@@ -78,41 +78,32 @@ if [ "${FLYCOM_OPEN_FIREWALL:-1}" = "1" ]; then
   fi
 fi
 
-# --- 3. A kód cseréje --------------------------------------------------------
-# Friss mappába bontjuk ki, és csak utána cseréljük: így a régi fájlok nem
-# maradnak ott (egy törölt forrásfájl nem futhat tovább), az előző kiadás pedig
-# `.prev` néven visszaállítható.
-say "Kód cseréje ($DIR)"
+# --- 3. Az új kiadás előkészítése --------------------------------------------
+# Friss mappába bontjuk ki, és a .env-et is OTT ellenőrizzük. A futó kiadáshoz
+# (és a `.prev`-hez) csak akkor nyúlunk, ha minden ellenőrzés átment: egy
+# ellenőrzésen elhasaló futás így nem cserél kódot, és a javítás utáni
+# újrafuttatás sem írja felül a `.prev`-et egy soha el nem indult kiadással.
+say "Az új kiadás előkészítése ($DIR/.stage)"
 STAGE="$DIR/.stage"
 $SUDO rm -rf "$STAGE"
 mkdir -p "$STAGE"
 tar -xzf "$INCOMING" -C "$STAGE"
 [ -f "$STAGE/deployment/docker-compose.yml" ] || die "a csomagból hiányzik a docker-compose.yml"
-if [ -f "$DIR/deployment/.env" ]; then
-  cp -p "$DIR/deployment/.env" "$STAGE/deployment/.env"
-fi
-$SUDO rm -rf "$DIR/.prev"
-if [ -d "$DIR/deployment" ]; then
-  mkdir -p "$DIR/.prev"
-  mv "$DIR/server" "$DIR/deployment" "$DIR/.prev/" 2>/dev/null || true
-  [ -d "$DIR/scripts" ] && mv "$DIR/scripts" "$DIR/.prev/"
-fi
-mv "$STAGE"/* "$DIR/"
-rmdir "$STAGE"
-rm -f "$INCOMING"
 
 # --- 4. Titkok ---------------------------------------------------------------
 # Csak ha még nincs: egy meglévő .env felülírása mindenkit kiléptetne (JWT) és
 # szétválasztaná az API és a médiaszerver kulcsát. A titkok ezen a gépen
 # születnek, és sosem íródnak ki a kimenetre.
-ENV_FILE="$DIR/deployment/.env"
+ENV_FILE="$STAGE/deployment/.env"
 say "Titkok"
-if [ -f "$ENV_FILE" ]; then
+if [ -f "$DIR/deployment/.env" ]; then
+  cp -p "$DIR/deployment/.env" "$ENV_FILE"
   echo "a meglévő .env marad (a titkok nem változnak)"
   # A domain viszont a paraméter szerint frissül — költöztetésnél ez a cél.
+  # A LIVEKIT_URL idézőjeles alakját (LIVEKIT_URL="wss://…") is átírja.
   sed -i.bak -e "s|^FLYCOM_API_DOMAIN=.*|FLYCOM_API_DOMAIN=$API_DOMAIN|" \
              -e "s|^FLYCOM_LIVEKIT_DOMAIN=.*|FLYCOM_LIVEKIT_DOMAIN=$LK_DOMAIN|" \
-             -e "s|^LIVEKIT_URL=wss://.*|LIVEKIT_URL=wss://$LK_DOMAIN|" "$ENV_FILE"
+             -e "s|^LIVEKIT_URL=[\"']\{0,1\}wss://.*|LIVEKIT_URL=wss://$LK_DOMAIN|" "$ENV_FILE"
   rm -f "$ENV_FILE.bak"
 else
   command -v openssl >/dev/null || die "nincs openssl a titkok generálásához"
@@ -123,14 +114,54 @@ else
       -e "s|^LIVEKIT_URL=wss://.*|LIVEKIT_URL=wss://$LK_DOMAIN|" \
       -e "s|^JWT_SECRET=.*|JWT_SECRET=$(gen)|" \
       -e "s|^LIVEKIT_API_SECRET=.*|LIVEKIT_API_SECRET=$(gen)|" \
-      "$DIR/deployment/env.production.example" > "$ENV_FILE"
+      "$STAGE/deployment/env.production.example" > "$ENV_FILE"
   echo "új .env létrehozva (chmod 600), a titkok ezen a gépen generálva"
 fi
 chmod 600 "$ENV_FILE"
+
+# Egy .env-érték úgy, ahogy a docker compose látja: az utolsó előfordulás,
+# CR nélkül, a körülötte álló "…" vagy '…' idézőjelek nélkül.
+env_value() {
+  local v
+  v=$(grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '\r' || true)
+  case "$v" in
+    \"*\") v="${v#\"}"; v="${v%\"}" ;;
+    \'*\') v="${v#\'}"; v="${v%\'}" ;;
+  esac
+  printf '%s' "$v"
+}
+
 for key in JWT_SECRET LIVEKIT_API_SECRET; do
-  len=$(grep -E "^$key=" "$ENV_FILE" | cut -d= -f2- | tr -d '\n' | wc -c | tr -d ' ')
-  [ "$len" -ge 32 ] || die "$key rövidebb 32 karakternél a .env-ben ($len)"
+  len=$(env_value "$key" | wc -c | tr -d ' ')
+  [ "$len" -ge 32 ] || die "$key rövidebb 32 karakternél a .env-ben ($len) — a futó kiadás érintetlen"
 done
+
+# A médiajelzés címe élesben KIZÁRÓLAG wss://. A fenti sed csak a már wss://-sel
+# kezdődő sort írja át, tehát egy kézzel ws://-re szerkesztett .env érintetlenül
+# maradna — és a szerver indulás helyett `restart: always` mellett körbe-körbe
+# hasalna el. Itt állunk meg, megnevezett okkal, MIELŐTT bármi elindulna.
+LK_URL=$(env_value LIVEKIT_URL)
+case "$LK_URL" in
+  wss://*) echo "LIVEKIT_URL: $LK_URL (titkosított)" ;;
+  "") die "a .env-ből hiányzik a LIVEKIT_URL (élesben wss://<livekit-domain> kell) — a futó kiadás érintetlen" ;;
+  *) die "a .env LIVEKIT_URL értéke nem wss:// ('$LK_URL') — élesben titkosítatlan jelzésen a szoba-tokenek utaznának. Javítsd ($DIR/deployment/.env): LIVEKIT_URL=wss://$LK_DOMAIN — a futó kiadás érintetlen" ;;
+esac
+
+# --- 4b. A kód cseréje -------------------------------------------------------
+# Csak most, minden ellenőrzés után: a régi fájlok nem maradnak ott (egy törölt
+# forrásfájl nem futhat tovább), az előző kiadás pedig `.prev` néven
+# visszaállítható.
+say "Kód cseréje ($DIR)"
+$SUDO rm -rf "$DIR/.prev"
+if [ -d "$DIR/deployment" ]; then
+  mkdir -p "$DIR/.prev"
+  mv "$DIR/server" "$DIR/deployment" "$DIR/.prev/" 2>/dev/null || true
+  [ -d "$DIR/scripts" ] && mv "$DIR/scripts" "$DIR/.prev/"
+fi
+mv "$STAGE"/* "$DIR/"
+rmdir "$STAGE"
+rm -f "$INCOMING"
+ENV_FILE="$DIR/deployment/.env"
 
 # --- 5. Indítás --------------------------------------------------------------
 say "Indítás (docker compose up --build)"

@@ -38,6 +38,18 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$TARGET" ] || { echo "Meg kell adni a célgépet, pl. ubuntu@1.2.3.4 (--help)" >&2; exit 2; }
 
+# A domain-kapcsolók CSUPASZ hostnevet várnak: a remote-setup.sh maga teszi elé
+# a `wss://`-t. Egy `--livekit-domain ws://…` különben `wss://ws://…` címet
+# írna a .env-be, ami a telefonon csak annyi, hogy "nem csatlakozik".
+for d in "$API_DOMAIN" "$LK_DOMAIN"; do
+  case "$d" in
+    *://*|*/*|*:*|"")
+      echo "A domain csupasz hostnév legyen (séma, port és út nélkül): '$d'" >&2
+      echo "A médiajelzés címe élesben mindig wss://<livekit-domain> — ezt a telepítő rakja össze." >&2
+      exit 2 ;;
+  esac
+done
+
 rssh() { ssh "${SSH_OPTS[@]}" "$TARGET" "$@"; }
 
 echo "==> Kapcsolat: $TARGET"

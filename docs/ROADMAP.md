@@ -234,8 +234,10 @@ bizonyult.
 - hálózatváltási tesztek
 - hosszú, 8–12 órás soak teszt
 - TestFlight pilot produkció
-- incidensnapló és privacy dokumentumok
-- App Store kiadás előkészítése
+- incidensnapló és privacy dokumentumok — tervezet: [PRIVACY.md](PRIVACY.md),
+  [INCIDENT_RESPONSE.md](INCIDENT_RESPONSE.md), privacy manifest a targetben;
+  jogi döntések nyitva
+- App Store kiadás előkészítése — lépéslista: [APP_STORE_CHECKLIST.md](APP_STORE_CHECKLIST.md)
 
 ## Nem része az első verziónak
 
