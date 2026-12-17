@@ -59,6 +59,9 @@
 		A00100000000000000000039 /* FlycomDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0010000000000000000003A /* FlycomDiagnostics.swift */; };
 		A00100000000000000000035 /* AudioSessionOwnership.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00100000000000000000036 /* AudioSessionOwnership.swift */; };
 		A00100000000000000000037 /* AudioSessionOwnershipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00100000000000000000038 /* AudioSessionOwnershipTests.swift */; };
+		A0E100000000000000000001 /* NetworkPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E100000000000000000001 /* NetworkPath.swift */; };
+		A0E100000000000000000002 /* NetworkPathMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E100000000000000000002 /* NetworkPathMonitor.swift */; };
+		A0E100000000000000000003 /* NetworkPathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E100000000000000000003 /* NetworkPathTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -125,6 +128,9 @@
 		B0010000000000000000003A /* FlycomDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlycomDiagnostics.swift; sourceTree = "<group>"; };
 		B00100000000000000000036 /* AudioSessionOwnership.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionOwnership.swift; sourceTree = "<group>"; };
 		B00100000000000000000038 /* AudioSessionOwnershipTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionOwnershipTests.swift; sourceTree = "<group>"; };
+		B0E100000000000000000001 /* NetworkPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkPath.swift; sourceTree = "<group>"; };
+		B0E100000000000000000002 /* NetworkPathMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkPathMonitor.swift; sourceTree = "<group>"; };
+		B0E100000000000000000003 /* NetworkPathTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkPathTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -186,6 +192,7 @@
 				B00100000000000000000024 /* InviteCode.swift */,
 				B00100000000000000000028 /* Ducking.swift */,
 				B0010000000000000000002B /* EventLog.swift */,
+				B0E100000000000000000001 /* NetworkPath.swift */,
 				B00100000000000000000030 /* BackgroundTalkLine.swift */,
 				B00100000000000000000036 /* AudioSessionOwnership.swift */,
 			);
@@ -203,6 +210,7 @@
 				B00100000000000000000011 /* Auth/AuthService.swift */,
 				B00100000000000000000034 /* PushToTalkService.swift */,
 				B0010000000000000000003A /* FlycomDiagnostics.swift */,
+				B0E100000000000000000002 /* NetworkPathMonitor.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -252,6 +260,7 @@
 				B00100000000000000000027 /* InviteCodeTests.swift */,
 				B00100000000000000000029 /* DuckingTests.swift */,
 				B0010000000000000000002D /* EventLogTests.swift */,
+				B0E100000000000000000003 /* NetworkPathTests.swift */,
 				B0010000000000000000002E /* HostAddressTests.swift */,
 				B00100000000000000000032 /* BackgroundTalkLineTests.swift */,
 				B00100000000000000000038 /* AudioSessionOwnershipTests.swift */,
@@ -405,10 +414,12 @@
 				A00100000000000000000027 /* Ducking.swift in Sources */,
 				A00100000000000000000029 /* UI/FlycomMark.swift in Sources */,
 				A0010000000000000000002A /* EventLog.swift in Sources */,
+				A0E100000000000000000001 /* NetworkPath.swift in Sources */,
 				A0010000000000000000002B /* Features/Monitor/MonitorView.swift in Sources */,
 				A0010000000000000000002F /* BackgroundTalkLine.swift in Sources */,
 				A00100000000000000000033 /* PushToTalkService.swift in Sources */,
 				A00100000000000000000039 /* FlycomDiagnostics.swift in Sources */,
+				A0E100000000000000000002 /* NetworkPathMonitor.swift in Sources */,
 				A00100000000000000000035 /* AudioSessionOwnership.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -430,6 +441,7 @@
 				A00100000000000000000026 /* InviteCodeTests.swift in Sources */,
 				A00100000000000000000028 /* DuckingTests.swift in Sources */,
 				A0010000000000000000002C /* EventLogTests.swift in Sources */,
+				A0E100000000000000000003 /* NetworkPathTests.swift in Sources */,
 				A0010000000000000000002D /* HostAddressTests.swift in Sources */,
 				A00100000000000000000031 /* BackgroundTalkLineTests.swift in Sources */,
 				A00100000000000000000037 /* AudioSessionOwnershipTests.swift in Sources */,

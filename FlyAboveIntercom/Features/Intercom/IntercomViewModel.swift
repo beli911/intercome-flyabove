@@ -11,6 +11,9 @@ final class IntercomViewModel: ObservableObject {
     /// so most sessions answer this only when the user first presses Talk.
     @Published private(set) var isMicrophoneGranted: Bool?
     @Published var errorMessage: String?
+    /// The last network path reading, nil until the first one arrives (and
+    /// always nil on a build without a monitor).
+    @Published private(set) var networkPath: NetworkPathSnapshot?
 
     /// The one line the system can hold open behind a locked screen, and why it
     /// is that one. Nil on a build without Push to Talk.
@@ -69,6 +72,15 @@ final class IntercomViewModel: ObservableObject {
     /// behaves exactly as it did before this existed — which is asserted, not
     /// assumed.
     private let backgroundTalk: (any BackgroundTalkControlling)?
+    /// Nil keeps the pre-monitor behaviour exactly: no reading, no reaction.
+    private let networkMonitor: (any NetworkPathMonitoring)?
+    /// One network reaction at a time; a burst of path updates collapses into
+    /// the newest. Lazily built because it calls back into `self`.
+    private lazy var networkChanges = NetworkChangeCoordinator { [weak self] change in
+        await self?.performNetworkChange(change)
+    }
+    /// The fail-safe check after a network loss released Talk.
+    private var networkTalkRelease: Task<Void, Never>?
     /// True only while the *system* is holding the microphone open for the
     /// background line. This is what makes the background exemption safe: the
     /// system's own stop control is on screen whenever it is true.
@@ -122,6 +134,7 @@ final class IntercomViewModel: ObservableObject {
         transport: any IntercomTransport,
         audioSession: any AudioSessionControlling,
         backgroundTalk: (any BackgroundTalkControlling)? = nil,
+        networkMonitor: (any NetworkPathMonitoring)? = nil,
         events: EventLog = EventLog(),
         isDeveloperModeEnabled: Bool = IntercomViewModel.defaultDeveloperMode
     ) {
@@ -129,6 +142,7 @@ final class IntercomViewModel: ObservableObject {
         self.transport = transport
         self.audioSession = audioSession
         self.backgroundTalk = backgroundTalk
+        self.networkMonitor = networkMonitor
         self.events = events
         self.isDeveloperModeEnabled = isDeveloperModeEnabled
         startObserving()
@@ -149,7 +163,9 @@ final class IntercomViewModel: ObservableObject {
     var isConnected: Bool { connectionState == .connected }
     /// A session exists even while it is re-establishing itself. Offering
     /// "connect" here would start a second one on top of the live transport.
-    var isSessionActive: Bool { connectionState == .connected || connectionState == .reconnecting }
+    var isSessionActive: Bool {
+        connectionState == .connected || connectionState == .reconnecting || connectionState == .offline
+    }
     var isBusyConnecting: Bool { connectionState == .connecting }
     var activeTalkChannelCount: Int { configuration.channels.filter(\.isTalking).count }
     var canTalkOnAnyChannel: Bool { configuration.channels.contains(where: \.canTalk) }
@@ -561,6 +577,15 @@ final class IntercomViewModel: ObservableObject {
                 }
             })
         }
+
+        if let networkMonitor {
+            observationTasks.append(Task { [weak self] in
+                for await path in networkMonitor.paths() {
+                    guard let self else { return }
+                    self.apply(path)
+                }
+            })
+        }
     }
 
     private func apply(_ event: IntercomTransportEvent) {
@@ -571,7 +596,13 @@ final class IntercomViewModel: ObservableObject {
         guard connectionState != .disconnected else { return }
 
         switch event {
-        case let .connectionStateChanged(state):
+        case let .connectionStateChanged(reported):
+            // Without a path, every room is busy failing its reconnects; what
+            // the operator needs to read is the cause. Even "all rooms down"
+            // is still this session, offline — the transport's own teardown
+            // never arrives here, `disconnect()` sets that state itself. A hard
+            // failure still gets through: that one asks the operator to act.
+            let state = isNetworkMissing && !reported.isFailure ? .offline : reported
             // Only transitions are worth logging; the transport repeats the
             // current state on every room event.
             if state != connectionState {
@@ -739,6 +770,91 @@ final class IntercomViewModel: ObservableObject {
             errorMessage = "A rendszer hangszolgáltatása újraindult, újracsatlakozás szükséges."
             await disconnect()
         }
+    }
+
+    // MARK: - Network path
+
+    private var isNetworkMissing: Bool { networkPath?.isSatisfied == false }
+
+    /// Takes one path reading.
+    ///
+    /// Everything the operator sees happens here, synchronously, at the moment
+    /// of the reading: the state, the log line, and — on a loss — the release of
+    /// Talk. Only the transport's reconnect work is queued, because that is the
+    /// part a burst of readings must not multiply.
+    private func apply(_ path: NetworkPathSnapshot) {
+        let previous = networkPath
+        networkPath = path
+        guard let change = NetworkPathTransition.change(from: previous, to: path) else { return }
+
+        let detail = NetworkPathTransition.detail(for: change)
+        switch change {
+        case .lost: events.record(.networkLost, severity: .warning)
+        case .restored: events.record(.networkRestored, detail: detail)
+        case .switched: events.record(.networkChanged, detail: detail)
+        }
+
+        guard isSessionActive else { return }
+
+        switch change {
+        case .lost:
+            // Nothing leaves the phone without a path, so showing Talk as live
+            // would be a lie. Released through the ordinary reconciler, so a
+            // microphone that refuses to stop still trips the fail-safe.
+            releaseTalkForNetworkLoss()
+            connectionState = .offline
+        case .restored, .switched:
+            // Not `.connected`: the rooms have yet to prove it. The transport
+            // reports the real state once its reconnect work has run.
+            if connectionState == .offline { connectionState = .reconnecting }
+        }
+        networkChanges.submit(change)
+    }
+
+    /// The transport side of a path change, run by `networkChanges`.
+    private func performNetworkChange(_ change: NetworkPathChange) async {
+        guard isSessionActive else { return }
+        await transport.handleNetworkChange(change)
+    }
+
+    /// Releases every open or opening Talk. The reconnect that follows never
+    /// re-presses anything: the operator presses again once the line is back.
+    private func releaseTalkForNetworkLoss() {
+        let released = openTalkChannelIDs
+        guard !released.isEmpty else { return }
+        for channelID in released {
+            if configuration.channels.first(where: { $0.id == channelID })?.isTalking == true {
+                events.record(.talkStoppedBySystem, severity: .warning, detail: channelName(channelID))
+            }
+            desiredTalk[channelID] = false
+            setTalkingFlag(false, channelID: channelID)
+            startTalkWorker(channelID: channelID)
+        }
+
+        // The same deadline every other release has (`stopTalkingEverywhere`):
+        // a stop that has not been confirmed once the workers settle is
+        // treated as a microphone that is still open.
+        let generation = sessionGeneration
+        networkTalkRelease = Task { @MainActor [weak self] in
+            await self?.enforceNetworkTalkRelease(of: released, generation: generation)
+        }
+    }
+
+    private func enforceNetworkTalkRelease(of channelIDs: [UUID], generation: Int) async {
+        await waitForTalkWorkToSettle()
+        guard generation == sessionGeneration else { return }
+        // A line the operator has pressed again since is theirs, not stuck.
+        let stuck = channelIDs.contains {
+            desiredTalk[$0] != true && (appliedTalk[$0] ?? .off) != .off
+        }
+        if stuck { await forceDisconnectForUnstoppableMicrophone() }
+    }
+
+    /// Resolves once no network reaction is running or queued. For tests.
+    func waitForNetworkWorkToSettle() async {
+        await networkTalkRelease?.value
+        await networkChanges.waitUntilIdle()
+        await waitForTalkWorkToSettle()
     }
 
     // MARK: - Helpers

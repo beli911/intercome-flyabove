@@ -63,8 +63,16 @@ actor LiveKitIntercomTransport: IntercomTransport {
     private var continuations: [UUID: AsyncStream<IntercomTransportEvent>.Continuation] = [:]
     private var statisticsTask: Task<Void, Never>?
     private var grantRenewalTask: Task<Void, Never>?
-    /// Per-channel recovery for a room LiveKit has given up on.
-    private var recoveryTasks: [UUID: Task<Void, Never>] = [:]
+    /// Per-channel recovery for a room LiveKit has given up on. Tokened like
+    /// `joinTasks`: a network change can replace a recovery that is waiting
+    /// out its backoff, and the replaced one must not clear its successor.
+    private var recoveryTasks: [UUID: (token: Int, task: Task<Void, Never>)] = [:]
+    private var nextRecoveryToken = 0
+    /// What the phone's network path last said. While false, recovery is
+    /// parked instead of burning its attempts on a route that does not exist.
+    private var isNetworkAvailable = true
+    /// Quick reconnects we started after a path change, one per room at most.
+    private var kickTasks: [UUID: Task<Void, Never>] = [:]
     /// Kept so grants can be re-minted without the UI asking.
     private var configuration: IntercomConfiguration?
 
@@ -139,7 +147,15 @@ actor LiveKitIntercomTransport: IntercomTransport {
     func setListening(_ enabled: Bool, channelID: UUID) async throws {
         if enabled {
             wantsListening.insert(channelID)
-            try await join(channelID: channelID)
+            do {
+                try await join(channelID: channelID)
+            } catch {
+                // The view model puts the switch back to off. Keeping the wish
+                // here would let the next path change rejoin a line the UI
+                // shows as off — and with a listen grant, play its audio.
+                wantsListening.remove(channelID)
+                throw error
+            }
         } else {
             wantsListening.remove(channelID)
             await releaseRoomIfUnwanted(channelID: channelID)
@@ -172,11 +188,26 @@ actor LiveKitIntercomTransport: IntercomTransport {
         if enabled {
             // Pressing Talk on a channel we only had a grant for joins it now.
             wantsTalking.insert(channelID)
-            try await join(channelID: channelID)
+            do {
+                try await join(channelID: channelID)
+            } catch {
+                // The view model releases the button on this error. A stale
+                // wish would count as a line being rebuilt forever, hold the
+                // header at "reconnecting" and lock every control behind it.
+                wantsTalking.remove(channelID)
+                throw error
+            }
         } else {
             wantsTalking.remove(channelID)
         }
-        guard let session = sessions[channelID] else { throw IntercomTransportError.notConnected }
+        guard let session = sessions[channelID] else {
+            // No room means no published microphone: a stop has nothing to
+            // stop. Throwing here would read as a microphone that refused to
+            // close and trip the fail-safe — on a line that recovery happens to
+            // be rebuilding at that moment.
+            if !enabled { return }
+            throw IntercomTransportError.notConnected
+        }
 
         do {
             try await session.room.localParticipant.setMicrophone(enabled: enabled)
@@ -337,8 +368,13 @@ actor LiveKitIntercomTransport: IntercomTransport {
         volumes.removeAll()
         duckMultipliers.removeAll()
         lastConfigurationVersion = 0
-        for task in recoveryTasks.values { task.cancel() }
+        for entry in recoveryTasks.values { entry.task.cancel() }
         recoveryTasks.removeAll()
+        for task in kickTasks.values { task.cancel() }
+        kickTasks.removeAll()
+        // A phone fact, but only meaningful for the session it was reported
+        // to: the view model forwards path changes only while one is live.
+        isNetworkAvailable = true
 
         statisticsTask?.cancel()
         statisticsTask = nil
@@ -371,13 +407,23 @@ actor LiveKitIntercomTransport: IntercomTransport {
             guard sessions[channelID] != nil else { return }
             let link = RoomLinkState(state)
             roomStates[channelID] = link
-            if link == .reconnecting || link == .disconnected {
+            let reaction = RoomLinkReaction.reaction(
+                to: link,
+                isTalkWanted: wantsTalking.contains(channelID)
+            )
+            if reaction.releaseTalk {
                 // The publisher transport is gone; the Talk button must not
                 // keep claiming we are on air.
                 wantsTalking.remove(channelID)
                 emit(.talkStopped(channelID: channelID))
             }
-            if link == .disconnected {
+            if reaction.silenceMicrophone {
+                // Muted, not just forgotten: a full reconnect re-publishes
+                // every unmuted local track, which would put the microphone
+                // back on air behind a released button.
+                Task { [weak self] in await self?.silenceMicrophone(channelID: channelID) }
+            }
+            if reaction.recover {
                 // LiveKit has exhausted its own reconnect attempts. If we still
                 // want this line, the most likely reason a rejoin would fail is
                 // a stale grant, so recovery re-mints before trying again.
@@ -404,7 +450,11 @@ actor LiveKitIntercomTransport: IntercomTransport {
     }
 
     private func aggregatedConnectionState() -> ConnectionState {
-        ConnectionAggregation.state(from: Array(roomStates.values))
+        ConnectionAggregation.state(
+            rooms: roomStates,
+            wanted: wantsListening.union(wantsTalking),
+            isNetworkAvailable: isNetworkAvailable
+        )
     }
 
     private func emitParticipants(channelID: UUID) {
@@ -527,44 +577,167 @@ actor LiveKitIntercomTransport: IntercomTransport {
     /// that will not answer must not hold up anything that already knows the
     /// answer.
     private func silenceMicrophone(channelID: UUID) async {
+        // Re-checked on the actor: a press that landed since this was queued
+        // has inserted itself into `wantsTalking` before its own microphone
+        // call, so skipping here never mutes a line somebody is holding.
+        guard !wantsTalking.contains(channelID) else { return }
         _ = try? await sessions[channelID]?.room.localParticipant.setMicrophone(enabled: false)
     }
 
-    private func scheduleRecovery(channelID: UUID) {
-        guard recoveryTasks[channelID] == nil else { return }
+    private func scheduleRecovery(channelID: UUID, immediately: Bool = false) {
         guard wantsListening.contains(channelID) || wantsTalking.contains(channelID) else { return }
-        recoveryTasks[channelID] = Task { [weak self] in
-            await self?.recover(channelID: channelID)
+        // Offline, a rejoin can only fail. The room stays `.disconnected` in
+        // `roomStates`, and the restored path picks it up (`NetworkRecoveryPlan`).
+        guard isNetworkAvailable else { return }
+        if let existing = recoveryTasks[channelID] {
+            // An ordinary drop joins the recovery already running. A path that
+            // just came back replaces it: that one may be asleep for up to 16 s
+            // of backoff that no longer means anything.
+            guard immediately else { return }
+            existing.task.cancel()
         }
+        nextRecoveryToken += 1
+        let token = nextRecoveryToken
+        recoveryTasks[channelID] = (token, Task { [weak self] in
+            await self?.recover(channelID: channelID, token: token, immediately: immediately)
+        })
     }
 
     /// Rebuilds a channel LiveKit could not hold, with a fresh grant and
     /// widening backoff.
-    private func recover(channelID: UUID) async {
-        defer { recoveryTasks[channelID] = nil }
+    private func recover(channelID: UUID, token: Int, immediately: Bool) async {
+        defer { if recoveryTasks[channelID]?.token == token { recoveryTasks[channelID] = nil } }
 
         var delay = Duration.seconds(1)
-        for _ in 0 ..< recoveryAttempts {
+        for attempt in 0 ..< recoveryAttempts {
             guard wantsListening.contains(channelID) || wantsTalking.contains(channelID) else { return }
-            try? await Task.sleep(for: delay)
+            if !(immediately && attempt == 0) {
+                try? await Task.sleep(for: delay)
+                delay = min(delay * 2, .seconds(16))
+            }
             guard !Task.isCancelled else { return }
-            delay = min(delay * 2, .seconds(16))
+            // Parked, not failed: an attempt without a route proves nothing,
+            // and the restored path schedules a fresh recovery.
+            guard isNetworkAvailable else { return }
 
             await renewGrants()
+            // Replaced or parked while the grant request was out: the
+            // successor owns this line now, and two rebuilds would tear down
+            // each other's room.
+            guard !Task.isCancelled else { return }
             await leave(channelID: channelID)
+            guard !Task.isCancelled else { return }
             do {
                 try await join(channelID: channelID)
                 emit(.connectionStateChanged(aggregatedConnectionState()))
                 return
             } catch {
+                // The join is a task of its own, and cancelling this recovery
+                // does not reach it. Parked by a lost path while the join was
+                // still out, the restored path saw it in flight and left it be
+                // (`leaveToSDK`); now it has failed, and nothing else would
+                // rebuild the line.
+                if Task.isCancelled {
+                    if NetworkRecoveryPlan.shouldRestartAfterInterruptedJoin(
+                        isWanted: wantsListening.contains(channelID) || wantsTalking.contains(channelID),
+                        hasSession: sessions[channelID] != nil,
+                        hasSuccessor: recoveryTasks[channelID].map { $0.token != token } ?? false,
+                        isNetworkAvailable: isNetworkAvailable
+                    ) {
+                        recoveryTasks[channelID] = nil
+                        scheduleRecovery(channelID: channelID, immediately: true)
+                    }
+                    return
+                }
                 continue
             }
         }
 
+        // Out of attempts because the route went away mid-way is not a
+        // verdict on the line; the restored path will try again.
+        guard isNetworkAvailable, !Task.isCancelled else { return }
         roomStates[channelID] = .disconnected
         emit(.connectionStateChanged(.failed(
             message: "Egy vonal nem állítható helyre. Bontsd és csatlakozz újra."
         )))
+    }
+
+    // MARK: - Network path
+
+    func handleNetworkChange(_ change: NetworkPathChange) async {
+        // No live session, nothing to reconnect.
+        guard configuration != nil else { return }
+        isNetworkAvailable = change.isUsable
+
+        guard change.isUsable else {
+            // Nothing leaves the phone now. Release Talk here as well as in the
+            // view model: the transport is the one that knows the tracks.
+            for channelID in wantsTalking {
+                emit(.talkStopped(channelID: channelID))
+            }
+            let silenced = wantsTalking
+            wantsTalking.removeAll()
+            for channelID in silenced {
+                Task { [weak self] in await self?.silenceMicrophone(channelID: channelID) }
+            }
+            // Park our own recovery. LiveKit's own reconnect loop keeps running
+            // and is not ours to stop; if it gives up meanwhile, the room is
+            // left `.disconnected` for the restored path to pick up.
+            for entry in recoveryTasks.values { entry.task.cancel() }
+            recoveryTasks.removeAll()
+            emit(.connectionStateChanged(aggregatedConnectionState()))
+            return
+        }
+
+        let plan = NetworkRecoveryPlan.actions(
+            for: change,
+            rooms: roomStates,
+            wanted: wantsListening.union(wantsTalking),
+            joining: Set(joinTasks.keys)
+        )
+        for (channelID, action) in plan {
+            switch action {
+            case .quickReconnect: startQuickReconnect(channelID: channelID)
+            case .rejoinNow: scheduleRecovery(channelID: channelID, immediately: true)
+            case .leaveToSDK: break
+            }
+        }
+        emit(.connectionStateChanged(aggregatedConnectionState()))
+    }
+
+    /// Starts LiveKit's own quick reconnect (ICE restart, same session) on a
+    /// room that has not yet noticed its route is gone.
+    ///
+    /// `debug_simulate(.quickReconnect)` is the SDK's only public entry to
+    /// `startReconnect`; the work it starts is the very sequence LiveKit runs
+    /// when ICE fails. It refuses (`invalidState`) while a reconnect is already
+    /// running, so this cannot start a second one on top of LiveKit's.
+    private func startQuickReconnect(channelID: UUID) {
+        guard kickTasks[channelID] == nil, let room = sessions[channelID]?.room else { return }
+
+        // A quick reconnect leaves `room.connectionState` at `.connected`, so
+        // nothing would tell the operator the line is being rebuilt.
+        roomStates[channelID] = .reconnecting
+        if wantsTalking.remove(channelID) != nil {
+            emit(.talkStopped(channelID: channelID))
+        }
+        Task { [weak self] in await self?.silenceMicrophone(channelID: channelID) }
+
+        kickTasks[channelID] = Task { [weak self] in
+            // Returns once the whole sequence has ended, either way.
+            try? await room.debug_simulate(scenario: .quickReconnect)
+            await self?.finishQuickReconnect(channelID: channelID, room: room)
+        }
+    }
+
+    private func finishQuickReconnect(channelID: UUID, room: Room) {
+        kickTasks[channelID] = nil
+        // Left or rebuilt meanwhile: this room's verdict belongs to nobody.
+        guard sessions[channelID]?.room === room else { return }
+        let link = RoomLinkState(room.connectionState)
+        roomStates[channelID] = link
+        if link == .disconnected { scheduleRecovery(channelID: channelID) }
+        emit(.connectionStateChanged(aggregatedConnectionState()))
     }
 
     // MARK: - Statistics

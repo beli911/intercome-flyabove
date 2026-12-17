@@ -170,7 +170,7 @@ struct RootView: View {
         case .connected: DS.ok
         case .connecting, .reconnecting: DS.accent
         case .disconnected: DS.ink3
-        case .failed: DS.live
+        case .offline, .failed: DS.live
         }
     }
 
