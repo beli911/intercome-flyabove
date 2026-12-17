@@ -196,8 +196,10 @@ export async function roomPresence(productionId, channelId) {
     };
   } catch (error) {
     // A room nobody has joined is a room with nobody in it — a real answer.
-    const message = String(error?.message ?? error);
-    if (/not found|does not exist|no such/i.test(message)) {
+    // Only LiveKit's own Twirp `not_found` code counts: a 404 page from a
+    // proxy, or a LIVEKIT_URL that is not LiveKit, must stay "unknown", not
+    // become a reassuring "empty room".
+    if (error?.code === 'not_found') {
       return { known: true, participants: 0, talking: [] };
     }
     return { known: false };

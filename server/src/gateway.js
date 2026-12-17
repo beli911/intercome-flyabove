@@ -213,10 +213,6 @@ export function mountGateway(app, {
     // mistyped key in Companion must not lock out the right one.
     forget(attemptKey);
 
-    if (normalizeId(req.params.productionId) !== row.production_id) {
-      return fail(res, 404, 'production_not_found', 'Nincs ilyen produkció.');
-    }
-
     const now = Date.now();
     if ((lastTouched.get(row.id) ?? 0) + TOUCH_INTERVAL_MS <= now) {
       lastTouched.set(row.id, now);
@@ -246,8 +242,17 @@ export function mountGateway(app, {
     identity: (req) => req.gatewayKey.id,
   });
 
-  const read = [authenticateKey, perKey, requireScope('read')];
-  const write = (scope) => [authenticateKey, perKey, perKeyWrites, requireScope(scope)];
+  // After the per-key limiter, so a valid key aimed at someone else's
+  // production is rate limited like any other request from that key.
+  const requireOwnProduction = (req, res, next) => {
+    if (normalizeId(req.params.productionId) !== req.gatewayKey.production_id) {
+      return fail(res, 404, 'production_not_found', 'Nincs ilyen produkció.');
+    }
+    return next();
+  };
+
+  const read = [authenticateKey, perKey, requireOwnProduction, requireScope('read')];
+  const write = (scope) => [authenticateKey, perKey, perKeyWrites, requireOwnProduction, requireScope(scope)];
 
   /// A channel the gateway may act on: in this production, and not a private
   /// call. A private line belongs to its two people; a Stream Deck in the

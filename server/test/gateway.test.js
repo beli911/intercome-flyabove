@@ -276,6 +276,15 @@ test('kulcsonkénti olvasási limit, a másik kulcsot nem érinti', async () => 
   assert.equal((await call(gw('state?live=0'), { token: second })).status, 200);
 });
 
+test('a más produkcióra küldött kérés is a kulcs limitjébe számít', async () => {
+  const { key } = await issueKey();
+  let last;
+  for (let i = 0; i < config.gatewayRequestsPerMinute + 1; i += 1) {
+    last = await call(`v1/gateway/productions/${SECOND_PRODUCTION_ID}/state`, { token: key });
+  }
+  assert.equal(last.status, 429);
+});
+
 test('az írások külön, szűkebb limitet kapnak', async () => {
   const { key } = await issueKey();
   let last;
@@ -352,7 +361,7 @@ test('a beszélő a LiveKit szerint: nem némított hangsáv', async () => {
   };
   _setParticipantSourceForTests(async (room) => {
     if (rooms[room]) return rooms[room];
-    throw new Error('requested room does not exist');
+    throw Object.assign(new Error('requested room does not exist'), { code: 'not_found', status: 404 });
   });
   const { key } = await issueKey();
   const state = await call(gw('state'), { token: key });
@@ -415,4 +424,14 @@ test('a naplózó a gateway kulcsot név nélkül is kitakarja', async () => {
   const { key } = await issueKey();
   const output = JSON.stringify(_redactForTests({ message: `elküldve: ${key}`, note: key }));
   assert.ok(!output.includes(key));
+});
+
+test('egy nem-LiveKit 404 (proxy) nem "ismert üres szoba", hanem ismeretlen', async () => {
+  _setParticipantSourceForTests(async () => {
+    throw Object.assign(new Error('404 page not found'), { status: 404 });
+  });
+  const { key } = await issueKey();
+  const state = await call(gw('state'), { token: key });
+  assert.equal(state.json.liveKnown, false);
+  _setParticipantSourceForTests(async () => { throw new Error('connect ECONNREFUSED'); });
 });
