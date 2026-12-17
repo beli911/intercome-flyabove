@@ -146,3 +146,79 @@ export async function deleteRoom(room) {
     return false;
   }
 }
+
+// MARK: - Gateway (Companion / Stream Deck)
+
+const PRESENCE_TIMEOUT_MS = 1500;
+/// LiveKit's TrackType.AUDIO. Spelled out rather than imported so this file
+/// keeps depending on the SDK's client, not on its protocol package layout.
+const TRACK_TYPE_AUDIO = 0;
+/// ParticipantInfo.State.DISCONNECTED: on its way out, not on the line.
+const PARTICIPANT_DISCONNECTED = 3;
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms).unref()),
+  ]);
+}
+
+let participantSource = (room) => roomService().listParticipants(room);
+
+/// Replaces where room participants come from. The test suite has no LiveKit,
+/// and "no LiveKit" must be testable both as a failure and as a known answer.
+export function _setParticipantSourceForTests(source) {
+  participantSource = source ?? ((room) => roomService().listParticipants(room));
+}
+
+/// What LiveKit says is in a room, and whether it said anything at all.
+///
+/// Unlike `listParticipants`, a failure is not an empty room. A Stream Deck
+/// button that shows "nobody talking" because the media server was unreachable
+/// is a lie told with a green light.
+///
+/// `talking` means: an audio track that is published and not muted. The iOS
+/// client mutes its microphone track when Talk is released rather than
+/// unpublishing it (`setMicrophone(enabled: false)`), so this is "Talk is
+/// engaged", not "somebody is making a sound" — LiveKit's voice activity is
+/// sent to the room's clients, and the server API does not expose it.
+export async function roomPresence(productionId, channelId) {
+  const room = roomName(productionId, channelId);
+  try {
+    const participants = await withTimeout(participantSource(room), PRESENCE_TIMEOUT_MS);
+    const present = (participants ?? []).filter((p) => p.state !== PARTICIPANT_DISCONNECTED);
+    return {
+      known: true,
+      participants: present.length,
+      talking: present
+        .filter((p) => (p.tracks ?? []).some((t) => t.type === TRACK_TYPE_AUDIO && !t.muted))
+        .map((p) => p.identity),
+    };
+  } catch (error) {
+    // A room nobody has joined is a room with nobody in it — a real answer.
+    const message = String(error?.message ?? error);
+    if (/not found|does not exist|no such/i.test(message)) {
+      return { known: true, participants: 0, talking: [] };
+    }
+    return { known: false };
+  }
+}
+
+/// The call signal ("call light") for one channel's room.
+///
+/// Returns whether LiveKit accepted the message — not whether any client showed
+/// it. The current iOS client only acts on `type: "configuration"`.
+export async function broadcastCallSignal({ productionId, channelId, active, expiresAt }) {
+  const payload = new TextEncoder().encode(JSON.stringify({
+    type: 'call', productionId, channelId, active, expiresAt: expiresAt ?? null,
+  }));
+  try {
+    await withTimeout(
+      roomService().sendData(roomName(productionId, channelId), payload, 0),
+      BROADCAST_TIMEOUT_MS,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}

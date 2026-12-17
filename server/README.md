@@ -30,7 +30,7 @@ livekit-server --dev --bind 0.0.0.0
 npm test
 ```
 
-22 teszt. Nem a boldog utat fedik, hanem azt, ami csendben romlik el: egy
+55 teszt (`test/api.test.js` 33, `test/gateway.test.js` 22). Nem a boldog utat fedik, hanem azt, ami csendben romlik el: egy
 kiszivárgott refresh token, egy csak a felületen létező szerepellenőrzés, egy
 publish jogot adó szobatoken. Ezek egyike sem hibaüzenetként jelentkezik —
 hanem úgy, hogy valaki olyan vonalon van, ahol nem kellene lennie.
@@ -178,6 +178,86 @@ VALUES (lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(rand
 
 A jelszó soha ne kerüljön a parancssorba: a shell előzménye és a
 folyamatlista is olvassa.
+
+## Bitfocus Companion / Stream Deck
+
+A szerződés a [docs/API.md](../docs/API.md) „Companion / Stream Deck gateway"
+fejezetében van; itt csak a beállítás.
+
+⛔ **Valódi Companionnal és Stream Deckkel ez NEM volt kipróbálva** — ezen a
+gépen egyik sincs. Amit mértünk: a végpontokat HTTP-n, `node --test`-tel
+(`test/gateway.test.js`), és hogy minden védelem tesztje elbukik, ha a védelmet
+kivesszük (13 negatív kontroll). A lenti Companion-lépések a „Generic HTTP"
+modul ismert felépítésén alapulnak; a mezőnevek verziónként eltérhetnek.
+
+### 1. Kulcs kiadása
+
+Supervisor vagy admin munkamenettel (a token a bejelentkezés `accessToken`-je):
+
+```bash
+curl -sS -X POST "https://api.intercom.flyabove.hu/v1/productions/$PROD/gateway-keys" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"Rendezői Stream Deck","scopes":["read","call"]}'
+```
+
+A válasz `key` mezője (`fcg_…`) **csak most látszik**. Ha elveszett: új kulcs,
+a régit vond vissza. Annyi scope-ot adj, amennyi a gombokhoz kell — a `config`
+jogot elvenni is tud, egy hívójel-panelnek nincs rá szüksége.
+
+Visszavonás (azonnal hat):
+
+```bash
+curl -sS -X DELETE "https://api.intercom.flyabove.hu/v1/productions/$PROD/gateway-keys/$KEY_ID" \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+```
+
+Ha a kulcsot kiadó ember elveszti az admin/supervisor szerepét, **minden általa
+kiadott kulcs megszűnik**. Egy produkció kulcsait ezért érdemes annak a nevére
+kiadni, aki a produkció végéig admin marad.
+
+### 2. Companion: a modul
+
+**Connections → Generic HTTP Requests** (`generic-http`). Base URL:
+`https://api.intercom.flyabove.hu/v1/gateway/productions/<productionId>/`.
+
+Minden kéréshez kell a fejléc (a modul „Header input (JSON)" mezője):
+
+```json
+{ "Authorization": "Bearer fcg_…" }
+```
+
+A kulcsot **ne** tedd query-paraméterbe: a szerver úgysem fogadja el, mert az
+URL naplókba kerül.
+
+### 3. Gombok
+
+| Gomb | Lenyomás | Felengedés |
+| --- | --- | --- |
+| Hívójel a Kamera vonalon | `POST channels/<kamera-id>/call` | `DELETE channels/<kamera-id>/call` |
+| Hívójel, reteszelve 60 s-ig | `POST channels/<id>/call` törzs: `{"durationSeconds":60}` | — |
+| Kamera 2 Talk el a rendezői vonalon | `POST channels/<rendezo-id>/permissions` törzs: `{"userId":"…","canTalk":false,"canListen":true}` | — |
+| Mindenki olvassa újra | `POST configuration/push` | — |
+
+A csatorna- és felhasználó-azonosítókat a `GET state` és a `GET crew` adja.
+A hívójel felengedés nélkül is kialszik (alap 10 s), tehát egy elveszett
+felengedés nem hagy égve lámpát.
+
+### 4. Visszajelzés (lámpa a gombon)
+
+Pollozd a `GET channels/<id>/state` végpontot (lapos JSON: `call`, `talking`,
+`talkers`, `participants`, `liveKnown`), és a gomb színét a `call` / `talking`
+értékéhez kösd. Másodpercenként egy kérés gombonként bőven a limit alatt van
+(alap 300/perc kulcsonként; egy 32 gombos oldalhoz inkább egy közös
+`GET state`-et pollozz, vagy emeld a `GATEWAY_REQUESTS_PER_MINUTE`-ot).
+
+⚠️ Hogy az adott Companion-verzió a **pollozásnál is** elküldi-e az egyéni
+fejlécet, azt nem tudtuk ellenőrizni. Ha nem, a visszajelzés `401`-et kap — ez
+nem szerverhiba, hanem a modul korlátja.
+
+A `talking: null` jelentése: **nem tudjuk** (a LiveKit nem válaszolt), és ezt a
+gombon érdemes külön színnel mutatni, nem „csend"-ként. A `talking: true`
+jelentése „valakinél be van nyomva a Talk", nem „valaki éppen beszél" — lásd az
+API.md táblázatát.
 
 ## Skálázás
 

@@ -27,6 +27,8 @@ const SECRET_SHAPES = [
   /\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
   // Three base64url segments: a JWT, whatever field it arrived in.
   /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g,
+  // A Companion/Stream Deck gateway key (`fcg_…`), wherever it turns up.
+  /\bfcg_[A-Za-z0-9_-]{16,}/g,
 ];
 
 function scrubString(value) {

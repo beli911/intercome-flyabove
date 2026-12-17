@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "SEED_DEMO=1 DATABASE_PATH=:memory: node src/index.js",
-    "test": "DATABASE_PATH=:memory: node --test test/api.test.js",
+    "test": "DATABASE_PATH=:memory: node --test test/api.test.js test/gateway.test.js",
     "secret": "node -e \"console.log(require('crypto').randomBytes(48).toString('base64url'))\"",
     "hash": "node scripts/hash-password.js"
   },

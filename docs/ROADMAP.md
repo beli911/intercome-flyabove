@@ -217,7 +217,10 @@ Hátralévő:
   `docs/SECURITY.md` szerinti körre szorítkozik — állapotok, hibakódok,
   csatornanevek; se hang, se token, se hitelesítő adat.
 - ATEM tally
-- Bitfocus Companion/Stream Deck gateway
+- Bitfocus Companion/Stream Deck gateway — **szerveroldal kész**
+  (`server/src/gateway.js`, `docs/API.md`): produkciónkénti, hash-elt,
+  scope-olt, visszavonható kulcs; hívójel, jogvétel, állapot. Valódi
+  Companionnal nem kipróbálva; a hívójelet az iOS kliens még nem jeleníti meg.
 - WHIP/WHEP vagy Dante/AES67 gateway
 - ~~esemény- és minőségmonitoring~~
 

@@ -95,6 +95,25 @@ CREATE TABLE IF NOT EXISTS private_call_members (
   PRIMARY KEY (channel_id, user_id)
 );
 
+-- Stream Deck / Bitfocus Companion keys. One key, one production. Stored
+-- hashed for the same reason refresh tokens are: a database dump must not be a
+-- set of working control surfaces. The prefix is kept in clear so an admin can
+-- tell two keys apart in a list without the server ever showing the secret
+-- again.
+CREATE TABLE IF NOT EXISTS gateway_keys (
+  id            TEXT PRIMARY KEY,
+  production_id TEXT NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
+  created_by    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  key_hash      TEXT NOT NULL UNIQUE,
+  key_prefix    TEXT NOT NULL,
+  scopes        TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  last_used_at  TEXT,
+  revoked_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS gateway_keys_production ON gateway_keys(production_id);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -366,4 +385,57 @@ export function privateCallMembers(channelId) {
 export function addPrivateCallMember(channelId, userId) {
   db.prepare('INSERT OR IGNORE INTO private_call_members (channel_id, user_id) VALUES (?, ?)')
     .run(channelId, userId);
+}
+
+// MARK: - Gateway keys (Bitfocus Companion / Stream Deck)
+
+export const hashGatewayKey = (key) => crypto.createHash('sha256').update(String(key)).digest('hex');
+
+const gatewayKeyRow = (row) => row && ({
+  ...row,
+  scopes: row.scopes.split(',').filter(Boolean),
+});
+
+export function createGatewayKey({ productionId, createdBy, name, key, keyPrefix, scopes }) {
+  const id = uuid();
+  db.prepare(`INSERT INTO gateway_keys
+    (id, production_id, created_by, name, key_hash, key_prefix, scopes, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, productionId, createdBy, name, hashGatewayKey(key), keyPrefix,
+      scopes.join(','), now());
+  return findGatewayKeyById(id);
+}
+
+export function findGatewayKeyById(id) {
+  return gatewayKeyRow(db.prepare('SELECT * FROM gateway_keys WHERE id = ?').get(id));
+}
+
+/// Only a live key: a revoked one is indistinguishable from one that never
+/// existed, to the caller and to every code path after this one.
+export function findActiveGatewayKey(key) {
+  return gatewayKeyRow(db.prepare(
+    'SELECT * FROM gateway_keys WHERE key_hash = ? AND revoked_at IS NULL',
+  ).get(hashGatewayKey(key)));
+}
+
+export function gatewayKeysForProduction(productionId) {
+  return db.prepare(`SELECT * FROM gateway_keys WHERE production_id = ?
+                     ORDER BY created_at`).all(productionId).map(gatewayKeyRow);
+}
+
+export function activeGatewayKeyCount(productionId) {
+  return db.prepare(`SELECT COUNT(*) AS count FROM gateway_keys
+                     WHERE production_id = ? AND revoked_at IS NULL`).get(productionId).count;
+}
+
+/// Returns whether a live key was revoked. Revoking twice is not an error, but
+/// it is not a second revocation either.
+export function revokeGatewayKey(productionId, id) {
+  const result = db.prepare(`UPDATE gateway_keys SET revoked_at = ?
+    WHERE id = ? AND production_id = ? AND revoked_at IS NULL`).run(now(), id, productionId);
+  return result.changes === 1;
+}
+
+export function touchGatewayKey(id) {
+  db.prepare('UPDATE gateway_keys SET last_used_at = ? WHERE id = ?').run(now(), id);
 }
